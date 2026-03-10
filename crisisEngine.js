@@ -389,6 +389,11 @@ const CrisisEngine = (() => {
     }
   };
 
+  const PHYSICAL_CRISIS_IDS = new Set(['reactor_overload', 'coolant_leak', 'oxygen_failure', 'pressure_rupture']);
+  const SYSTEMS_OVERRIDE_CRISIS_IDS = new Set(['navigation_failure', 'comms_blackout', 'signal_jamming', 'command_lockout_attempt']);
+  const DIRECTOR_NODE_TYPES = ['hazard', 'supply', 'anomaly', 'boss'];
+  const DIRECTOR_RISKS = ['low', 'medium', 'high'];
+
   // ---- Complications ----
   const COMPLICATIONS = [
     { id: 'backup_offline', text: 'Backup system already offline', effect: (crisis) => { crisis.timeLimit -= 5; } },
@@ -1945,8 +1950,17 @@ const CrisisEngine = (() => {
     applyMutinyPressure(crisis, s);
     applyImpostorClues(crisis, s);
     applyWeeklyMutatorToCrisis(crisis, s);
+    applyMetaCrisisModifiers(crisis, s);
 
     return crisis;
+  }
+
+  function applyMetaCrisisModifiers(crisis, s) {
+    if (!crisis || !crisis.type) return;
+    if (crisis.type.id === 'pressure_rupture' && GameState.hasUpgrade('reinforced_glass')) {
+      // Mark as eligible only. Consumption happens when the crisis actually starts.
+      crisis.reinforcedGlassCandidate = true;
+    }
   }
 
   // ---- Signal Anomaly Effects ----
@@ -2532,6 +2546,7 @@ const CrisisEngine = (() => {
         identityChoice: t.identityChoice || null,
         delayedEcho: t.delayedEcho || null,
         jackpotOutcomes: Array.isArray(t.jackpotOutcomes) ? t.jackpotOutcomes : null,
+        executionGate: t.executionGate ? { ...t.executionGate } : { mode: 'tap' },
         // State
         available,
         lockedReason: crewLocked ? GameState.getCrewLockReason(t.roleRequired) : null,
@@ -2541,11 +2556,64 @@ const CrisisEngine = (() => {
     });
 
     const shuffled = shuffleActions(built);
-    return shuffled.map((action, idx) => ({
+    const mapped = shuffled.map((action, idx) => ({
       ...action,
       index: idx,
       key: (idx + 1).toString()
     }));
+    applyExecutionGates(type, mapped);
+    return mapped;
+  }
+
+  function isHighRiskPhysicalAction(typeId, action) {
+    if (!PHYSICAL_CRISIS_IDS.has(typeId)) return false;
+    return (action.injuryChance >= 20) || (action.hullCost >= 8) || !!action.gamble;
+  }
+
+  function applyExecutionGates(type, actions) {
+    if (!type || !Array.isArray(actions)) return;
+
+    const isSystemsOverrideCrisis = SYSTEMS_OVERRIDE_CRISIS_IDS.has(type.id);
+    let systemsCandidates = [];
+
+    actions.forEach(action => {
+      if (isHighRiskPhysicalAction(type.id, action)) {
+        action.executionGate = {
+          mode: 'hold',
+          holdMs: 3000,
+          pauseMainTimer: false,
+          fumble: true
+        };
+      }
+
+      if (isSystemsOverrideCrisis && action.roleRequired === 'systems' && !action.locked && action.available) {
+        systemsCandidates.push(action);
+      }
+    });
+
+    // Drill-bay manual override path: pressure_rupture counterbalance uses grid calibration.
+    if (type.id === 'pressure_rupture') {
+      const drillOverride = actions.find(action => (action.label || '').toLowerCase().includes('counterbalance'));
+      if (drillOverride) {
+        drillOverride.executionGate = {
+          mode: 'grid_calibration',
+          miniGameMs: 2000,
+          pauseMainTimer: true,
+          fumble: true
+        };
+      }
+    }
+
+    if (systemsCandidates.length > 0 && Math.random() < 0.3) {
+      const pick = systemsCandidates[Math.floor(Math.random() * systemsCandidates.length)];
+      pick.executionGate = {
+        mode: 'key_sequence',
+        miniGameMs: 3000,
+        keyCount: 5,
+        pauseMainTimer: true,
+        fumble: true
+      };
+    }
   }
 
   function applyActionLocks(crisis) {
@@ -2564,12 +2632,16 @@ const CrisisEngine = (() => {
 
   // ---- Action Resolution ----
 
-  function resolveAction(crisis, actionIndex) {
+  function resolveAction(crisis, actionIndex, opts = {}) {
     const s = GameState.get();
     const action = crisis.actions[actionIndex];
 
     if (!action || !action.available || action.locked) {
       return { success: false, message: 'Action unavailable.' };
+    }
+
+    if (opts && opts.gateFailed) {
+      return resolveGateFailure(crisis, action, opts.gateMode || (action.executionGate && action.executionGate.mode));
     }
 
     // Shared control doctrine: crew council can countermand high-risk directives.
@@ -2635,7 +2707,10 @@ const CrisisEngine = (() => {
       crewInjured: null,
       crewKilled: null,
       gambleSuccess: null,
-      jackpot: null
+      jackpot: null,
+      gateMode: opts && opts.gateMode ? opts.gateMode : null,
+      gateSuccess: !!(opts && opts.gateSucceeded),
+      gateFailed: false
     };
 
     // ---- Gamble mechanic ----
@@ -2711,7 +2786,10 @@ const CrisisEngine = (() => {
     }
 
     // ---- Consume supply cost ----
-    consumeActionSupply(action);
+    const supplyOutcome = consumeActionSupply(action, 1, { allowClutch: true });
+    if (supplyOutcome && supplyOutcome.clutchSaved) {
+      result.clutchSaved = true;
+    }
 
     // ---- Injury check (standard, outside of gamble) ----
     if (!action.gamble || !result.crewInjured) {
@@ -2807,40 +2885,123 @@ const CrisisEngine = (() => {
     GameState.addLogEntry(result.jackpot.message, 'success');
   }
 
+  function resolveGateFailure(crisis, action, gateMode = 'hold') {
+    const s = GameState.get();
+    const result = {
+      success: false,
+      resolved: false,
+      message: '',
+      hullDamage: 0,
+      powerDrain: 0,
+      oxygenLoss: 0,
+      crewInjured: null,
+      crewKilled: null,
+      gateMode,
+      gateFailed: true
+    };
+
+    const halfHull = Math.ceil((action.hullCost || 0) * 0.5);
+    const halfPower = Math.ceil((action.powerCost || 0) * 0.5);
+    const halfOxygen = Math.ceil((action.oxygenCost || 0) * 0.5);
+
+    if (halfHull > 0) {
+      GameState.modifyHull(-halfHull, 'gate_fumble');
+      result.hullDamage += halfHull;
+    }
+    if (halfPower > 0) {
+      GameState.modifyPower(-halfPower, 'gate_fumble');
+      result.powerDrain += halfPower;
+    }
+    if (halfOxygen > 0) {
+      GameState.modifyOxygen(-halfOxygen, 'gate_fumble');
+      result.oxygenLoss += halfOxygen;
+    }
+
+    consumeActionSupply(action, 0.5, { allowClutch: false });
+
+    if (gateMode === 'key_sequence') {
+      Object.keys(s.crew || {}).forEach(role => {
+        const crew = s.crew[role];
+        if (!crew || crew.status === 'dead') return;
+        crew.health = Math.max(0, crew.health - 5);
+        if (crew.health === 0) {
+          GameState.killCrew(role);
+          result.crewKilled = role;
+        } else if (crew.status !== 'dead') {
+          crew.status = crew.health <= 30 ? 'critical' : (crew.health <= 70 ? 'injured' : crew.status);
+        }
+      });
+      result.message = 'System Backfire: decryption failed. Crew neural feedback spike detected.';
+    } else if (gateMode === 'grid_calibration') {
+      result.message = 'Calibration fumbled. Vent sequence failed to lock.';
+    } else {
+      result.message = 'Fumble: action released before lock-in. Partial costs consumed.';
+    }
+
+    return result;
+  }
+
   // ---- Helper: consume action supply costs ----
-  function consumeActionSupply(action) {
+  function consumeActionSupply(action, factor = 1, options = {}) {
+    const allowClutch = options.allowClutch !== false;
     const cost = action.supplyCost;
     if (!cost || !cost.type) return;
+
+    const hasSupplyCost = !!(cost.type || cost.type2);
+    if (allowClutch && hasSupplyCost && action.roleRequired && GameState.getRelationship(action.roleRequired) > 8 && Math.random() < 0.15) {
+      const crewName = GameState.get().crew[action.roleRequired] ? GameState.get().crew[action.roleRequired].name : 'CREW';
+      GameState.addLogEntry(`[${crewName}] pulled a miracle. Resource saved.`, 'success');
+      return { clutchSaved: true };
+    }
+
+    const amountFromCost = (val) => {
+      if (typeof val === 'string' && val === 'all') return 'all';
+      const numeric = typeof val === 'number' ? val : 1;
+      const scaled = Math.ceil(Math.max(0, numeric) * Math.max(0, factor));
+      return Math.max(0, scaled);
+    };
 
     // Handle 'all' amount (e.g. use all remaining medPacks)
     if (cost.amount === 'all') {
       const s = GameState.get();
+      const halfFactor = Math.max(0, Math.min(1, factor));
       switch (cost.type) {
         case 'repairKit':
-          while (s.repairKits > 0) GameState.useRepairKit();
+          {
+            const n = Math.ceil(s.repairKits * halfFactor);
+            for (let i = 0; i < n; i++) GameState.useRepairKit();
+          }
           break;
         case 'medPack':
-          while (s.medPacks > 0) GameState.useMedPack();
+          {
+            const n = Math.ceil(s.medPacks * halfFactor);
+            for (let i = 0; i < n; i++) GameState.useMedPack();
+          }
           break;
         case 'oxygenCanister':
-          while (s.oxygenCanisters > 0) GameState.useOxygenCanister();
+          {
+            const n = Math.ceil(s.oxygenCanisters * halfFactor);
+            for (let i = 0; i < n; i++) GameState.useOxygenCanister();
+          }
           break;
       }
     } else {
       // Consume specified amount
-      for (let i = 0; i < (cost.amount || 1); i++) {
+      const amount = amountFromCost(cost.amount);
+      for (let i = 0; i < amount; i++) {
         switch (cost.type) {
           case 'repairKit': GameState.useRepairKit(); break;
           case 'medPack': GameState.useMedPack(); break;
           case 'oxygenCanister': GameState.useOxygenCanister(); break;
-          case 'power': GameState.modifyPower(-(cost.amount || 0)); return; // power is a flat amount, not iterated
+          case 'power': GameState.modifyPower(-amount, 'supply_cost'); return { clutchSaved: false }; // power is a flat amount
         }
       }
     }
 
     // Handle dual supply cost (type2/amount2)
     if (cost.type2) {
-      for (let i = 0; i < (cost.amount2 || 1); i++) {
+      const amount2 = amountFromCost(cost.amount2);
+      for (let i = 0; i < amount2; i++) {
         switch (cost.type2) {
           case 'repairKit': GameState.useRepairKit(); break;
           case 'medPack': GameState.useMedPack(); break;
@@ -2848,6 +3009,8 @@ const CrisisEngine = (() => {
         }
       }
     }
+
+    return { clutchSaved: false };
   }
 
   function applyActionConsequences(crisis, action, result) {
@@ -3397,6 +3560,210 @@ const CrisisEngine = (() => {
     }
   }
 
+  // ---- AI Director Layer ----
+
+  function clamp(n, min, max) {
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function makeDirectorNode(node, idx = 0) {
+    if (!node || typeof node !== 'object') return null;
+    const type = DIRECTOR_NODE_TYPES.includes(String(node.type || '').toLowerCase())
+      ? String(node.type).toLowerCase()
+      : 'hazard';
+    const risk = DIRECTOR_RISKS.includes(String(node.risk || '').toLowerCase())
+      ? String(node.risk).toLowerCase()
+      : 'medium';
+    return {
+      id: String(node.id || `node_${idx + 1}`),
+      name: String(node.name || `Route ${idx + 1}`),
+      type,
+      risk
+    };
+  }
+
+  function getFallbackMapNodes(stage = 1, hull = 100) {
+    const s = clamp(Number(stage || 1), 1, 99);
+    const h = clamp(Number(hull || 100), 0, 100);
+    const nodes = [];
+
+    const supplyNodes = [
+      { name: 'Emergency Cache', type: 'supply', risk: 'low' },
+      { name: 'Life Support Depot', type: 'supply', risk: 'medium' },
+      { name: 'Cold Storage Annex', type: 'supply', risk: 'low' }
+    ];
+    const hazardNodes = [
+      { name: 'Thermal Vents', type: 'hazard', risk: 'high' },
+      { name: 'Shear Corridor', type: 'hazard', risk: 'medium' },
+      { name: 'Faulted Bulkhead', type: 'hazard', risk: 'high' }
+    ];
+    const anomalyNodes = [
+      { name: 'Signal Bloom', type: 'anomaly', risk: 'medium' },
+      { name: 'Echo Channel', type: 'anomaly', risk: 'high' },
+      { name: 'Drift Relay', type: 'anomaly', risk: 'medium' }
+    ];
+    const bossNodes = [
+      { name: 'The Leviathan', type: 'boss', risk: 'high' },
+      { name: 'Channel Zero Core', type: 'boss', risk: 'high' }
+    ];
+
+    const pick = (arr) => ({ ...arr[Math.floor(Math.random() * arr.length)] });
+
+    if (h < 30) {
+      nodes.push(pick(supplyNodes));
+    } else {
+      nodes.push(pick(hazardNodes));
+    }
+    nodes.push(pick(anomalyNodes));
+    if (s > 3 && Math.random() < 0.55) {
+      nodes.push(pick(bossNodes));
+    } else {
+      nodes.push(h < 30 ? pick(supplyNodes) : pick(hazardNodes));
+    }
+
+    return nodes.map((node, idx) => ({ ...node, id: `node_${idx + 1}` }));
+  }
+
+  function normalizeMapNodes(nodes, stage = 1, hull = 100) {
+    const input = Array.isArray(nodes) ? nodes : [];
+    const normalized = input.map((node, idx) => makeDirectorNode(node, idx)).filter(Boolean).slice(0, 3);
+    const fallback = getFallbackMapNodes(stage, hull);
+    while (normalized.length < 3) {
+      const idx = normalized.length;
+      normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
+    }
+    if (hull < 30 && !normalized.some(node => node.type === 'supply')) {
+      normalized[2] = { ...fallback.find(node => node.type === 'supply') || fallback[2], id: normalized[2].id };
+    }
+    if (stage > 3 && !normalized.some(node => node.type === 'boss') && Math.random() < 0.4) {
+      normalized[1] = { id: normalized[1].id, name: 'The Leviathan', type: 'boss', risk: 'high' };
+    }
+    return normalized;
+  }
+
+  function getCrisisTypeIdSet() {
+    return new Set(CRISIS_TYPES.map(type => type.id));
+  }
+
+  function getFallbackDirectedCrisis(gameState = {}, node = null) {
+    const stage = clamp(Number(gameState.stage || 1), 1, 99);
+    const hull = clamp(Number(gameState.hull || 100), 0, 100);
+    const power = clamp(Number(gameState.power || 100), 0, 100);
+    const oxygen = clamp(Number(gameState.oxygen || 100), 0, 100);
+    const minResource = Math.min(hull, power, oxygen);
+    const highResources = minResource >= 65;
+    const desperate = minResource < 30;
+    const nodeType = node && typeof node.type === 'string' ? node.type.toLowerCase() : 'hazard';
+
+    let typePool = ['navigation_failure', 'comms_blackout', 'coolant_leak', 'oxygen_failure'];
+    if (nodeType === 'hazard') typePool = ['pressure_rupture', 'reactor_overload', 'coolant_leak'];
+    if (nodeType === 'anomaly') typePool = ['signal_jamming', 'comms_blackout', 'identity_breach_detected'];
+    if (nodeType === 'supply') typePool = ['oxygen_failure', 'navigation_failure', 'crew_breakdown'];
+    if (nodeType === 'boss') typePool = ['pressure_rupture', 'reactor_overload', 'command_lockout_attempt'];
+
+    const typeId = typePool[Math.floor(Math.random() * typePool.length)];
+    const severity = desperate
+      ? (Math.random() < 0.5 ? 'Serious' : 'Critical')
+      : (highResources ? (Math.random() < 0.5 ? 'Critical' : 'Cascading') : (stage >= 4 ? 'Critical' : 'Serious'));
+
+    const riskProfile = desperate ? 'desperate_bargain' : (highResources ? 'high_risk_high_reward' : 'balanced');
+    const routeName = node && node.name ? String(node.name) : 'selected route';
+    const opener = desperate
+      ? `Desperate bargain at ${routeName}: one system can be stabilized only by straining another.`
+      : `Route lock from ${routeName}: director predicts a ${severity.toLowerCase()} incident with volatile upside.`;
+    const success = desperate
+      ? 'You paid a steep price, but the bargain held. The station remains operational.'
+      : 'Risk converted to momentum. Systems stabilized with stronger than expected recovery.';
+    const failure = desperate
+      ? 'The bargain failed. Reserve margins collapsed and the station slipped into cascading loss.'
+      : 'The high-risk directive backfired. Secondary failures are now propagating.';
+
+    return { typeId, severity, opener, success, failure, riskProfile };
+  }
+
+  function isDirectedCrisisPayload(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    const typeSet = getCrisisTypeIdSet();
+    if (!typeSet.has(String(payload.typeId))) return false;
+    if (!GameState.SEVERITY_LEVELS.includes(String(payload.severity))) return false;
+    if (typeof payload.opener !== 'string' || !payload.opener.trim()) return false;
+    if (typeof payload.success !== 'string' || !payload.success.trim()) return false;
+    if (typeof payload.failure !== 'string' || !payload.failure.trim()) return false;
+    return true;
+  }
+
+  function buildDirectedCrisis(payload, localRecent = []) {
+    if (!isDirectedCrisisPayload(payload)) return null;
+    const crisis = generateCrisis(
+      String(payload.typeId),
+      String(payload.severity),
+      String(payload.opener),
+      localRecent
+    );
+    crisis.flavourResolve = String(payload.success);
+    crisis.flavourFail = String(payload.failure);
+    crisis.directed = true;
+    crisis.directorRiskProfile = payload.riskProfile ? String(payload.riskProfile) : 'balanced';
+    return crisis;
+  }
+
+  class Director {
+    constructor(options = {}) {
+      this.endpoint = options.endpoint || '/api/director';
+      this.timeoutMs = Math.max(1000, Number(options.timeoutMs || 9000));
+    }
+
+    async request(type, payload = {}) {
+      if (typeof fetch !== 'function') {
+        throw new Error('DIRECTOR_FETCH_UNAVAILABLE');
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        const response = await fetch(this.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type, ...payload }),
+          signal: controller.signal
+        });
+        let data = null;
+        try {
+          data = await response.json();
+        } catch {
+          throw new Error(`DIRECTOR_INVALID_JSON_${response.status}`);
+        }
+        if (!response.ok) {
+          const message = data && data.error ? data.error : `DIRECTOR_HTTP_${response.status}`;
+          throw new Error(message);
+        }
+        return data;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async getMap(gameState) {
+      const response = await this.request('MAP', { gameState });
+      return normalizeMapNodes(response, Number(gameState && gameState.stage) || 1, Number(gameState && gameState.hull) || 100);
+    }
+
+    async getNextCrisis(gameState, node) {
+      const response = await this.request('CRISIS', { gameState, node });
+      if (!isDirectedCrisisPayload(response)) {
+        throw new Error('DIRECTOR_INVALID_CRISIS_PAYLOAD');
+      }
+      return response;
+    }
+
+    async generateDeathLog(gameState, eventLog = []) {
+      const response = await this.request('DEATH_LOG', { gameState, eventLog });
+      if (!response || typeof response.report !== 'string' || !response.report.trim()) {
+        throw new Error('DIRECTOR_INVALID_DEATH_REPORT');
+      }
+      return { report: response.report.trim() };
+    }
+  }
+
   // ---- Expose ----
 
   return {
@@ -3420,7 +3787,12 @@ const CrisisEngine = (() => {
     resolveStoryScenarioChoice,
     activateUnresponsive,
     resolveSignalFromBelow,
-    getRandomCrewUpgrade
+    getRandomCrewUpgrade,
+    Director,
+    getFallbackMapNodes,
+    getFallbackDirectedCrisis,
+    buildDirectedCrisis,
+    isDirectedCrisisPayload
   };
 })();
 

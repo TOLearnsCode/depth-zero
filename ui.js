@@ -30,6 +30,34 @@ const UI = (() => {
   let downtimeInteractionUsed = false;
   let downtimeTimers = [];
   let weeklyMutatorEnabled = localStorage.getItem('depthzero_weekly_mutator_enabled') === 'true';
+  let activeHoldGate = null;
+  let activeOverrideMiniGame = null;
+  let timerPaused = false;
+  let timerPauseReason = '';
+  let activeCountdownRemaining = 0;
+  let activeCountdownTotal = 0;
+  let shakeRaf = null;
+  let shakeState = { active: false, intensity: 0, overlap: 1, endAt: 0 };
+  let stageMapNodes = [];
+  let pendingStageNodeSelection = false;
+  let selectedStageNode = null;
+  let stageSeedPayload = null;
+  let bufferedDirectedPayload = null;
+  let directorBufferInFlight = false;
+  let mapNodeSelectionInFlight = false;
+  let directorStageToken = 0;
+  let deathReportToken = 0;
+  let blackboxTypeTimer = null;
+  let audioNodes = {
+    master: null,
+    humOsc: [],
+    humGain: null,
+    breathOsc: null,
+    breathGain: null,
+    sonarIntervalId: null,
+      sonarIntervalMs: 0
+  };
+  const director = new CrisisEngine.Director();
 
   const WEEKLY_MODIFIER_POOL = [
     {
@@ -377,6 +405,7 @@ const UI = (() => {
       secretScreen: document.getElementById('secret-screen'),
 
       // Station status
+      statusPanel: document.getElementById('status-panel'),
       hullValue: document.getElementById('hull-value'),
       hullBar: document.getElementById('hull-bar'),
       powerValue: document.getElementById('power-value'),
@@ -438,6 +467,7 @@ const UI = (() => {
       goAbyssalTotal: document.getElementById('go-abyssal-total'),
       goBadges: document.getElementById('go-badges'),
       goTimeline: document.getElementById('go-timeline'),
+      blackboxReport: document.getElementById('blackbox-report'),
       goShareCard: document.getElementById('go-share-card'),
       goShareOutput: document.getElementById('go-share-output'),
 
@@ -484,6 +514,7 @@ const UI = (() => {
       mapOverlay: document.getElementById('map-overlay'),
       mapCloseBtn: document.getElementById('map-close-btn'),
       mapZonesList: document.getElementById('map-zones-list'),
+      mapAiNodes: document.getElementById('map-ai-nodes'),
       mapHealSelect: document.getElementById('map-heal-select'),
       mapTaskHeal: document.getElementById('map-task-heal'),
       mapTaskHull: document.getElementById('map-task-hull'),
@@ -506,7 +537,16 @@ const UI = (() => {
 
       // Screen container
       screenFlicker: document.getElementById('screen-flicker'),
-      sonarPing: document.getElementById('sonar-ping')
+      sonarPing: document.getElementById('sonar-ping'),
+      floatingLayer: document.getElementById('floating-layer'),
+
+      // Manual override overlay
+      overrideOverlay: document.getElementById('override-overlay'),
+      overrideTitle: document.getElementById('override-title'),
+      overrideSubtitle: document.getElementById('override-subtitle'),
+      overrideSequence: document.getElementById('override-sequence'),
+      overrideTimer: document.getElementById('override-timer'),
+      overrideGrid: document.getElementById('override-grid')
     };
   }
 
@@ -564,9 +604,7 @@ const UI = (() => {
 
     // Stage continue
     els.stageContinueBtn.addEventListener('click', () => {
-      els.stageOverlay.classList.add('hidden');
-      stageTransition = false;
-      startNextCrisis();
+      continueFromStageOverlay();
     });
 
     // Death continue
@@ -603,48 +641,78 @@ const UI = (() => {
 
     // Keyboard shortcuts
     document.addEventListener('keydown', handleKeydown);
+    document.addEventListener('keyup', handleKeyup);
+    document.addEventListener('click', handleGlobalActionClick, true);
+    window.addEventListener('dz:stat-change', handleStatChangeEvent);
+  }
+
+  function handleGlobalActionClick(e) {
+    const target = e.target && e.target.closest ? e.target.closest('button, [data-action], [data-node-id]') : null;
+    if (!target) return;
+    // Prevent default button/form behavior across gameplay interactions.
+    e.preventDefault();
   }
 
   function handleKeydown(e) {
+    const keyLower = String(e.key || '').toLowerCase();
+    const isMetaReload = (e.ctrlKey || e.metaKey) && keyLower === 'r';
+    if (isMetaReload && (gameLoopActive || GameState.isGameOver() || !els.gameOverScreen.classList.contains('hidden'))) {
+      e.preventDefault();
+      return;
+    }
+
+    if (activeOverrideMiniGame) {
+      handleOverrideKeydown(e);
+      return;
+    }
+
     if (els.crewOverlay && !els.crewOverlay.classList.contains('hidden')) {
       const key = e.key.toLowerCase();
       if (key === 'escape') {
+        e.preventDefault();
         closeCrewOverlay();
         return;
       }
       const roleHotkeys = { e: 'engineer', m: 'medic', v: 'security', k: 'systems', '1': 'engineer', '2': 'medic', '3': 'security', '4': 'systems' };
       if (roleHotkeys[key]) {
+        e.preventDefault();
         crewOverlayRole = roleHotkeys[key];
         renderCrewOverlay();
         return;
       }
     }
 
+    const s = GameState.get();
+
     if (!gameLoopActive) {
       // Close upgrade hub on Escape
       if (e.key === 'Escape' && els.upgradeHub && !els.upgradeHub.classList.contains('hidden')) {
+        e.preventDefault();
         els.upgradeHub.classList.add('hidden');
         return;
       }
       if (e.key === 'Enter') {
-        const s = GameState.get();
+        e.preventDefault();
         if (!s.runActive && !els.titleScreen.classList.contains('hidden')) {
           startNewRun();
-        } else if (s.gameOver && !els.gameOverScreen.classList.contains('hidden')) {
+        } else if (GameState.isGameOver() && !els.gameOverScreen.classList.contains('hidden')) {
           // Quick restart: Enter on game over starts new run directly
           startNewRun();
         }
       }
       if (e.key === 'Escape') {
-        const s = GameState.get();
-        if (s.gameOver && !els.gameOverScreen.classList.contains('hidden')) {
+        e.preventDefault();
+        const sNow = GameState.get();
+        if (sNow.gameOver && !els.gameOverScreen.classList.contains('hidden')) {
           showTitleScreen();
         }
       }
       if ((e.key === 'c' || e.key === 'C') && canOpenCrewOverlay()) {
+        e.preventDefault();
         openCrewOverlay();
       }
       if ((e.key === 'm' || e.key === 'M') && s.runActive) {
+        e.preventDefault();
         if (!els.mapOverlay.classList.contains('hidden')) {
           closeMapOverlay();
         } else {
@@ -660,14 +728,16 @@ const UI = (() => {
       if (els.rewardsOverlay.classList.contains('hidden') &&
           els.stageOverlay.classList.contains('hidden') &&
           els.secretScreen.classList.contains('hidden')) {
+        e.preventDefault();
         const idx = parseInt(e.key) - 1;
-        executeAction(idx);
+        handleActionKeyPress(idx, e.key);
       }
     }
 
     // R for rewards continue
     if (e.key === 'r' || e.key === 'R') {
-      if (!els.rewardsOverlay.classList.contains('hidden')) {
+      if (!els.rewardsOverlay.classList.contains('hidden') && !GameState.isGameOver()) {
+        e.preventDefault();
         els.rewardsOverlay.classList.add('hidden');
         els.rewardsOverlay.classList.remove('perfect-clear-active');
         proceedAfterCrisis();
@@ -678,9 +748,7 @@ const UI = (() => {
     if (e.key === ' ') {
       if (!els.stageOverlay.classList.contains('hidden')) {
         e.preventDefault();
-        els.stageOverlay.classList.add('hidden');
-        stageTransition = false;
-        startNextCrisis();
+        continueFromStageOverlay();
       }
       // Space also continues death scene
       if (els.deathOverlay && !els.deathOverlay.classList.contains('hidden')) {
@@ -692,16 +760,24 @@ const UI = (() => {
     }
 
     if ((e.key === 'c' || e.key === 'C') && canOpenCrewOverlay()) {
+      e.preventDefault();
       openCrewOverlay();
     }
     
     if (e.key === 'm' || e.key === 'M') {
+      e.preventDefault();
       if (!els.mapOverlay.classList.contains('hidden')) {
         closeMapOverlay();
       } else if (gameLoopActive || downtimeActive) {
         openMapOverlay();
       }
     }
+  }
+
+  function handleKeyup(e) {
+    if (!activeHoldGate || !activeHoldGate.viaKey) return;
+    if (String(e.key) !== String(activeHoldGate.key)) return;
+    releaseHoldGate(false);
   }
 
   // ---- Audio ----
@@ -725,21 +801,138 @@ const UI = (() => {
     return sonarCtx;
   }
 
-  function playSonarPing() {
+  function getDepthAudioFactor() {
+    const s = GameState.get();
+    const depth = s && typeof s.depth === 'number' ? s.depth : 11000;
+    const clamped = Math.max(11000, Math.min(13000, depth));
+    return (clamped - 11000) / 2000;
+  }
+
+  function startAdaptiveAudio() {
+    ensureAudioContext();
+    if (!sonarCtx || audioNodes.master) {
+      updateAdaptiveAudio();
+      return;
+    }
+
+    try {
+      const master = sonarCtx.createGain();
+      master.gain.setValueAtTime(0.35, sonarCtx.currentTime);
+      master.connect(sonarCtx.destination);
+      audioNodes.master = master;
+
+      const humGain = sonarCtx.createGain();
+      humGain.gain.setValueAtTime(0.03, sonarCtx.currentTime);
+      humGain.connect(master);
+      audioNodes.humGain = humGain;
+
+      const hum1 = sonarCtx.createOscillator();
+      hum1.type = 'sine';
+      hum1.frequency.setValueAtTime(52, sonarCtx.currentTime);
+      hum1.connect(humGain);
+      hum1.start();
+
+      const hum2 = sonarCtx.createOscillator();
+      hum2.type = 'triangle';
+      hum2.frequency.setValueAtTime(47, sonarCtx.currentTime);
+      hum2.connect(humGain);
+      hum2.start();
+
+      audioNodes.humOsc = [hum1, hum2];
+
+      const breathOsc = sonarCtx.createOscillator();
+      breathOsc.type = 'sawtooth';
+      breathOsc.frequency.setValueAtTime(95, sonarCtx.currentTime);
+      const breathFilter = sonarCtx.createBiquadFilter();
+      breathFilter.type = 'lowpass';
+      breathFilter.frequency.setValueAtTime(260, sonarCtx.currentTime);
+      const breathGain = sonarCtx.createGain();
+      breathGain.gain.setValueAtTime(0, sonarCtx.currentTime);
+      breathOsc.connect(breathFilter);
+      breathFilter.connect(breathGain);
+      breathGain.connect(master);
+      breathOsc.start();
+      audioNodes.breathOsc = breathOsc;
+      audioNodes.breathGain = breathGain;
+    } catch {
+      // Keep audio optional.
+    }
+    updateAdaptiveAudio();
+  }
+
+  function stopAdaptiveAudio() {
+    if (audioNodes.sonarIntervalId) {
+      clearInterval(audioNodes.sonarIntervalId);
+      audioNodes.sonarIntervalId = null;
+      audioNodes.sonarIntervalMs = 0;
+    }
+    if (audioNodes.humOsc && audioNodes.humOsc.length > 0) {
+      audioNodes.humOsc.forEach(osc => {
+        try { osc.stop(); } catch { /* no-op */ }
+      });
+    }
+    if (audioNodes.breathOsc) {
+      try { audioNodes.breathOsc.stop(); } catch { /* no-op */ }
+    }
+    audioNodes = {
+      master: null,
+      humOsc: [],
+      humGain: null,
+      breathOsc: null,
+      breathGain: null,
+      sonarIntervalId: null,
+      sonarIntervalMs: 0
+    };
+  }
+
+  function updateAdaptiveAudio() {
+    if (!sonarCtx || !audioNodes.master) return;
+    const s = GameState.get();
+    const oxygen = s && typeof s.oxygen === 'number' ? s.oxygen : 100;
+    const stage = s && typeof s.stage === 'number' ? s.stage : 1;
+    const depthFactor = getDepthAudioFactor();
+
+    if (audioNodes.breathGain) {
+      const breathTarget = oxygen < 30 ? 0.06 + ((30 - oxygen) / 30) * 0.08 : 0;
+      audioNodes.breathGain.gain.setTargetAtTime(breathTarget, sonarCtx.currentTime, 0.12);
+    }
+
+    if (audioNodes.humGain) {
+      const humTarget = 0.025 + depthFactor * 0.02;
+      audioNodes.humGain.gain.setTargetAtTime(humTarget, sonarCtx.currentTime, 0.2);
+    }
+
+    const interval = Math.max(3500, 9000 - Math.floor((stage - 1) * 550) - Math.floor(depthFactor * 1500));
+    if (audioNodes.sonarIntervalMs !== interval) {
+      if (audioNodes.sonarIntervalId) clearInterval(audioNodes.sonarIntervalId);
+      audioNodes.sonarIntervalMs = interval;
+      audioNodes.sonarIntervalId = setInterval(() => {
+        if (!gameLoopActive) return;
+        playSonarPing('ambient');
+      }, interval);
+    }
+  }
+
+  function playSonarPing(mode = 'event') {
     ensureAudioContext();
     if (!sonarCtx) return;
     try {
+      const depthFactor = getDepthAudioFactor();
+      const baseStart = 1100 + depthFactor * 450;
+      const baseEnd = 360 + depthFactor * 180;
+      const amp = mode === 'ambient' ? 0.06 : 0.15;
+      const dur = mode === 'ambient' ? 0.55 : 0.8;
       const osc = sonarCtx.createOscillator();
       const gain = sonarCtx.createGain();
       osc.connect(gain);
-      gain.connect(sonarCtx.destination);
+      gain.connect(audioNodes.master || sonarCtx.destination);
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(1200, sonarCtx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(400, sonarCtx.currentTime + 0.5);
-      gain.gain.setValueAtTime(0.15, sonarCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, sonarCtx.currentTime + 0.8);
+      osc.frequency.setValueAtTime(baseStart, sonarCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(baseEnd, sonarCtx.currentTime + Math.max(0.2, dur - 0.2));
+      gain.gain.setValueAtTime(amp, sonarCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, sonarCtx.currentTime + dur);
       osc.start(sonarCtx.currentTime);
-      osc.stop(sonarCtx.currentTime + 0.8);
+      osc.stop(sonarCtx.currentTime + dur);
     } catch { /* silent fail */ }
   }
 
@@ -750,7 +943,7 @@ const UI = (() => {
       const osc = sonarCtx.createOscillator();
       const gain = sonarCtx.createGain();
       osc.connect(gain);
-      gain.connect(sonarCtx.destination);
+      gain.connect(audioNodes.master || sonarCtx.destination);
       osc.type = 'square';
       osc.frequency.setValueAtTime(220, sonarCtx.currentTime);
       osc.frequency.setValueAtTime(280, sonarCtx.currentTime + 0.1);
@@ -762,10 +955,53 @@ const UI = (() => {
     } catch { /* silent fail */ }
   }
 
+  function playSuccessChime() {
+    ensureAudioContext();
+    if (!sonarCtx) return;
+    try {
+      const osc = sonarCtx.createOscillator();
+      const gain = sonarCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioNodes.master || sonarCtx.destination);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(880, sonarCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1320, sonarCtx.currentTime + 0.18);
+      gain.gain.setValueAtTime(0.09, sonarCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, sonarCtx.currentTime + 0.32);
+      osc.start(sonarCtx.currentTime);
+      osc.stop(sonarCtx.currentTime + 0.32);
+    } catch { /* silent fail */ }
+  }
+
+  function playFailureGroan() {
+    ensureAudioContext();
+    if (!sonarCtx) return;
+    try {
+      const osc = sonarCtx.createOscillator();
+      const gain = sonarCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioNodes.master || sonarCtx.destination);
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(110, sonarCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(62, sonarCtx.currentTime + 0.4);
+      gain.gain.setValueAtTime(0.08, sonarCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, sonarCtx.currentTime + 0.55);
+      osc.start(sonarCtx.currentTime);
+      osc.stop(sonarCtx.currentTime + 0.55);
+    } catch { /* silent fail */ }
+  }
+
+  function playActionSound() {
+    playSuccessChime();
+  }
+
   // ---- Screen Management ----
 
   function showTitleScreen() {
     gameLoopActive = false;
+    stopShake();
+    stopAdaptiveAudio();
+    clearBlackboxTypewriter();
     closeCrewOverlay();
     clearDowntimeTimers();
     els.titleScreen.classList.remove('hidden');
@@ -867,6 +1103,85 @@ const UI = (() => {
     GameState.addTimelineNode({ type, title, detail, tone });
   }
 
+  function getDirectorStateSnapshot() {
+    const s = GameState.get();
+    const deadCrew = Object.keys(s.crew || {}).filter(role => s.crew[role] && s.crew[role].status === 'dead');
+    const history = (s.eventLog || []).slice(0, 25).map(entry => entry.text);
+    return {
+      stage: s.stage,
+      hull: s.hull,
+      power: s.power,
+      oxygen: s.oxygen,
+      tracks: { ...GameState.getTracks() },
+      deadCrew,
+      history
+    };
+  }
+
+  function buildFallbackCoronerReport(s) {
+    const cause = s.oxygen <= 0
+      ? 'Subject expired from oxygen depletion after command failed to stabilize life support.'
+      : (s.hull <= 0
+        ? 'Subject was lost during catastrophic hull failure under trench pressure.'
+        : 'Subject did not survive a compounded cascade of unresolved crises.');
+    const crewLost = Object.keys(s.crew || {}).filter(role => s.crew[role] && s.crew[role].status === 'dead').length;
+    const crewLine = crewLost > 0
+      ? `${crewLost} crew members were confirmed lost before terminal shutdown.`
+      : 'Crew casualties were limited, but station-level control was not recovered.';
+    const commandLine = `Final telemetry closed at Stage ${s.stage} with Hull ${s.hull}%, Power ${s.power}%, Oxygen ${s.oxygen}%.`;
+    return `${cause} ${crewLine} ${commandLine}`;
+  }
+
+  function clearBlackboxTypewriter() {
+    if (blackboxTypeTimer) {
+      clearInterval(blackboxTypeTimer);
+      blackboxTypeTimer = null;
+    }
+  }
+
+  function typewriteBlackboxReport(text) {
+    if (!els.blackboxReport) return;
+    clearBlackboxTypewriter();
+    const report = String(text || '').trim();
+    if (!report) {
+      els.blackboxReport.textContent = '';
+      return;
+    }
+    els.blackboxReport.textContent = '';
+    let idx = 0;
+    blackboxTypeTimer = setInterval(() => {
+      if (!els.blackboxReport) {
+        clearBlackboxTypewriter();
+        return;
+      }
+      if (idx >= report.length) {
+        clearBlackboxTypewriter();
+        return;
+      }
+      els.blackboxReport.textContent += report.charAt(idx);
+      idx++;
+    }, 16);
+  }
+
+  async function requestBlackboxReport() {
+    if (!els.blackboxReport) return;
+    const s = GameState.get();
+    const requestId = ++deathReportToken;
+    typewriteBlackboxReport('Coroner link established. Compiling report...');
+    try {
+      const result = await director.generateDeathLog(
+        getDirectorStateSnapshot(),
+        (s.eventLog || []).slice(0, 30).map(entry => entry.text)
+      );
+      if (requestId !== deathReportToken) return;
+      const report = result && result.report ? result.report : buildFallbackCoronerReport(s);
+      typewriteBlackboxReport(report);
+    } catch {
+      if (requestId !== deathReportToken) return;
+      typewriteBlackboxReport(buildFallbackCoronerReport(s));
+    }
+  }
+
   function evaluateRunBadges(s) {
     const earned = [];
     RUN_BADGE_RULES.forEach(rule => {
@@ -895,17 +1210,21 @@ const UI = (() => {
 
   function renderRunTimeline() {
     if (!els.goTimeline) return;
-    const nodes = GameState.getTimelineNodes().slice(-14);
+    const nodes = GameState.getBlackboxLog();
+    const pointId = GameState.getPointOfNoReturnNodeId();
     if (nodes.length === 0) {
-      els.goTimeline.innerHTML = '<div class="go-subheader">TIMELINE</div><div class="go-empty">No major branches recorded.</div>';
+      els.goTimeline.innerHTML = '<div class="go-subheader">BLACKBOX LOG</div><div class="go-empty">No major branches recorded.</div>';
       return;
     }
-    els.goTimeline.innerHTML = '<div class="go-subheader">TIMELINE</div>' + nodes.map(n => {
+    els.goTimeline.innerHTML = '<div class="go-subheader">BLACKBOX LOG</div>' + nodes.map(n => {
       const tone = n.tone ? `tone-${n.tone}` : '';
       const stamp = `S${n.stage}.${Math.min((n.crisisIndex || 0) + 1, 5)}`;
+      const por = pointId && n.id === pointId ? ' point-of-no-return' : '';
+      const porLabel = pointId && n.id === pointId ? '<span class="node-por">POINT OF NO RETURN</span>' : '';
       return `<div class="go-timeline-node ${tone}">
         <span class="node-stamp">${stamp}</span>
-        <span class="node-title">${n.title}</span>
+        <span class="node-title${por}">${n.title}</span>
+        ${porLabel}
         <span class="node-detail">${n.detail || ''}</span>
       </div>`;
     }).join('');
@@ -916,8 +1235,10 @@ const UI = (() => {
     const tracks = GameState.getTracks();
     const archetype = getAIArchetype(tracks);
     const badges = GameState.getRunBadges().map(b => b.name || b).slice(0, 4);
-    const timeline = GameState.getTimelineNodes().slice(-5).map(n => `- S${n.stage}.${Math.min((n.crisisIndex || 0) + 1, 5)} ${n.title}`);
+    const timeline = GameState.getBlackboxLog().slice(-5).map(n => `- S${n.stage}.${Math.min((n.crisisIndex || 0) + 1, 5)} ${n.title}`);
     const wm = GameState.getWeeklyMutator();
+    const pointId = GameState.getPointOfNoReturnNodeId();
+    const pointNode = pointId ? GameState.getBlackboxLog().find(n => n.id === pointId) : null;
 
     const lines = [];
     lines.push('DEPTH ZERO // FINAL LOG');
@@ -934,6 +1255,9 @@ const UI = (() => {
     if (timeline.length > 0) {
       lines.push('Key Timeline:');
       lines.push(...timeline);
+    }
+    if (pointNode) {
+      lines.push(`Point of No Return: S${pointNode.stage}.${Math.min((pointNode.crisisIndex || 0) + 1, 5)} ${pointNode.detail || pointNode.title}`);
     }
     return lines.join('\n');
   }
@@ -973,7 +1297,7 @@ const UI = (() => {
         if (owned) {
           actionHtml = '<span class="hub-owned-tag">OWNED</span>';
         } else {
-          actionHtml = `<button class="hub-buy-btn" data-upgrade-id="${upg.id}" ${canAfford ? '' : 'disabled'}>BUY (${upg.cost})</button>`;
+          actionHtml = `<button type="button" class="hub-buy-btn" data-upgrade-id="${upg.id}" ${canAfford ? '' : 'disabled'}>BUY (${upg.cost})</button>`;
         }
 
         return `<div class="${cardClass}">
@@ -1011,10 +1335,14 @@ const UI = (() => {
     els.stageOverlay.classList.add('hidden');
     if (els.deathOverlay) els.deathOverlay.classList.add('hidden');
     gameLoopActive = true;
+    startAdaptiveAudio();
   }
 
   function showGameOverScreen() {
     gameLoopActive = false;
+    stopShake();
+    stopAdaptiveAudio();
+    clearBlackboxTypewriter();
     closeCrewOverlay();
     clearDowntimeTimers();
     stopTimer();
@@ -1072,6 +1400,9 @@ const UI = (() => {
     GameState.setRunBadges(badges);
     renderRunBadges();
     renderRunTimeline();
+    if (els.blackboxReport) {
+      els.blackboxReport.textContent = '';
+    }
     if (els.goShareOutput) {
       els.goShareOutput.textContent = '';
     }
@@ -1080,6 +1411,7 @@ const UI = (() => {
     els.gameOverScreen.classList.remove('hidden');
 
     triggerScreenFlicker();
+    requestBlackboxReport();
   }
 
   // ---- Run Eulogy Generator (Section 8) ----
@@ -1408,7 +1740,6 @@ const UI = (() => {
     const scenario = CrisisEngine.getSecretScenario(scenarioId);
     if (!scenario) return;
     closeCrewOverlay();
-    closeCrewOverlay();
 
     els.secretTitle.textContent = scenario.name;
     els.secretNarrative.innerHTML = scenario.narrative.map(line =>
@@ -1420,6 +1751,7 @@ const UI = (() => {
     if (scenarioId === 'signalFromBelow') {
       scenario.choices.forEach(choice => {
         const btn = document.createElement('button');
+        btn.type = 'button';
         btn.className = 'action-btn' + (choice.risk ? ' danger' : '');
         btn.textContent = choice.label;
         btn.addEventListener('click', () => {
@@ -1442,6 +1774,7 @@ const UI = (() => {
       });
     } else if (scenarioId === 'theUnresponsive') {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'action-btn';
       btn.textContent = 'Acknowledge';
       btn.addEventListener('click', () => {
@@ -1454,6 +1787,7 @@ const UI = (() => {
       els.secretChoices.appendChild(btn);
     } else if (scenarioId === 'fileZero') {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'action-btn';
       btn.textContent = 'Close File';
       btn.addEventListener('click', () => {
@@ -1481,6 +1815,7 @@ const UI = (() => {
 
     scenario.choices.forEach((choice, idx) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'action-btn';
       btn.textContent = choice.label;
       btn.addEventListener('click', () => {
@@ -1585,7 +1920,7 @@ const UI = (() => {
     els.crewTabs.innerHTML = roles.map(role => {
       const info = GameState.CREW_ROLES[role];
       const active = role === crewOverlayRole ? 'active' : '';
-      return `<button class="crew-tab ${active}" data-role="${role}">${info.fullName}</button>`;
+      return `<button type="button" class="crew-tab ${active}" data-role="${role}">${info.fullName}</button>`;
     }).join('');
     els.crewTabs.querySelectorAll('.crew-tab').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1623,9 +1958,9 @@ const UI = (() => {
       : '';
 
     els.crewInteractions.innerHTML = `
-      <button class="action-btn crew-int-btn" data-int="morale" ${interactionsEnabled ? '' : 'disabled'}>Check In About Morale</button>
-      <button class="action-btn crew-int-btn" data-int="priorities" ${interactionsEnabled ? '' : 'disabled'}>Discuss Mission Priorities</button>
-      <button class="action-btn crew-int-btn danger" data-int="strict" ${interactionsEnabled ? '' : 'disabled'}>Issue Strict Orders</button>
+      <button type="button" class="action-btn crew-int-btn" data-int="morale" ${interactionsEnabled ? '' : 'disabled'}>Check In About Morale</button>
+      <button type="button" class="action-btn crew-int-btn" data-int="priorities" ${interactionsEnabled ? '' : 'disabled'}>Discuss Mission Priorities</button>
+      <button type="button" class="action-btn crew-int-btn danger" data-int="strict" ${interactionsEnabled ? '' : 'disabled'}>Issue Strict Orders</button>
       <div class="crew-int-hint">${disabledReason}</div>
     `;
     els.crewInteractions.querySelectorAll('.crew-int-btn').forEach(btn => {
@@ -1720,6 +2055,16 @@ const UI = (() => {
     pendingDeathScene = null;
     downtimeActive = false;
     downtimeInteractionUsed = false;
+    pendingStageNodeSelection = false;
+    selectedStageNode = null;
+    stageSeedPayload = null;
+    bufferedDirectedPayload = null;
+    directorBufferInFlight = false;
+    mapNodeSelectionInFlight = false;
+    stageMapNodes = [];
+    directorStageToken++;
+    deathReportToken++;
+    clearBlackboxTypewriter();
     crewOverlayRole = 'engineer';
     crewOverlayDialogue = '';
     clearDowntimeTimers();
@@ -1765,7 +2110,101 @@ const UI = (() => {
     captureTimeline('stage', `Stage ${s.stage} Begin`, 'Monitoring all sectors.', 'neutral');
     renderEventLog();
     generateCrisisQueue();
-    startNextCrisis();
+    beginStageNodeSelection();
+  }
+
+  function normalizeStageMapNodes(nodes, stage, hull) {
+    const raw = Array.isArray(nodes) ? nodes : [];
+    const fallback = CrisisEngine.getFallbackMapNodes(stage, hull);
+    const normalizeNode = (node, idx) => {
+      if (!node || typeof node !== 'object') return null;
+      const type = ['hazard', 'supply', 'anomaly', 'boss'].includes(String(node.type || '').toLowerCase())
+        ? String(node.type).toLowerCase()
+        : 'hazard';
+      const risk = ['low', 'medium', 'high'].includes(String(node.risk || '').toLowerCase())
+        ? String(node.risk).toLowerCase()
+        : 'medium';
+      return {
+        id: String(node.id || `node_${idx + 1}`),
+        name: String(node.name || `Route ${idx + 1}`),
+        type,
+        risk
+      };
+    };
+
+    const normalized = raw.map((node, idx) => normalizeNode(node, idx)).filter(Boolean).slice(0, 3);
+    while (normalized.length < 3) {
+      const idx = normalized.length;
+      normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
+    }
+    return normalized;
+  }
+
+  async function beginStageNodeSelection() {
+    const s = GameState.get();
+    const token = ++directorStageToken;
+    pendingStageNodeSelection = true;
+    mapNodeSelectionInFlight = false;
+    selectedStageNode = null;
+    stageSeedPayload = null;
+    bufferedDirectedPayload = null;
+    directorBufferInFlight = false;
+    stageMapNodes = [];
+
+    let nodes;
+    try {
+      nodes = await director.getMap(getDirectorStateSnapshot());
+    } catch {
+      nodes = CrisisEngine.getFallbackMapNodes(s.stage, s.hull);
+    }
+    if (token !== directorStageToken) return;
+
+    stageMapNodes = normalizeStageMapNodes(nodes, s.stage, s.hull);
+    GameState.addLogEntry('AI DIRECTOR: Select one navigation node to initiate this stage.', 'system');
+    renderEventLog();
+    openMapOverlay();
+  }
+
+  async function requestStageSeedPayload(node) {
+    try {
+      const payload = await director.getNextCrisis(getDirectorStateSnapshot(), node);
+      if (CrisisEngine.isDirectedCrisisPayload(payload)) {
+        return payload;
+      }
+    } catch {
+      // Fall through to deterministic fallback payload.
+    }
+    return CrisisEngine.getFallbackDirectedCrisis(getDirectorStateSnapshot(), node);
+  }
+
+  function applyStageSeedToQueue() {
+    const s = GameState.get();
+    if (!stageSeedPayload || s.crisisIndex !== 0) return;
+    const directed = CrisisEngine.buildDirectedCrisis(stageSeedPayload, crisisQueue.slice(0, s.crisisIndex));
+    if (directed) {
+      crisisQueue[0] = directed;
+    }
+  }
+
+  async function primeBufferedDirectedCrisis() {
+    const s = GameState.get();
+    if (pendingStageNodeSelection || !selectedStageNode) return;
+    if (s.gameOver || s.crisisIndex >= 4) return;
+    if (bufferedDirectedPayload || directorBufferInFlight) return;
+
+    const token = directorStageToken;
+    directorBufferInFlight = true;
+    try {
+      const payload = await director.getNextCrisis(getDirectorStateSnapshot(), selectedStageNode);
+      if (token !== directorStageToken) return;
+      if (CrisisEngine.isDirectedCrisisPayload(payload)) {
+        bufferedDirectedPayload = payload;
+      }
+    } catch {
+      // No-op: queue remains on engine fallback.
+    } finally {
+      directorBufferInFlight = false;
+    }
   }
 
   function generateCrisisQueue() {
@@ -1793,6 +2232,7 @@ const UI = (() => {
     }
 
     injectStageBossIntoQueue();
+    applyStageSeedToQueue();
   }
 
   function injectStageBossIntoQueue() {
@@ -1838,6 +2278,11 @@ const UI = (() => {
       return;
     }
 
+    if (pendingStageNodeSelection) {
+      openMapOverlay();
+      return;
+    }
+
     // Stage-level branching story directives (Detroit-style campaign pivots)
     if (s.crisisIndex === 0) {
       const storyScenario = CrisisEngine.getStoryScenarioForStage(s.stage);
@@ -1857,8 +2302,47 @@ const UI = (() => {
       }
     }
 
-    const crisis = crisisQueue[s.crisisIndex];
+    let crisis = crisisQueue[s.crisisIndex];
     if (!crisis) return;
+
+    if (
+      s.crisisIndex > 0 &&
+      selectedStageNode &&
+      bufferedDirectedPayload &&
+      !crisis.stageBoss &&
+      !crisis.scheduled
+    ) {
+      const directed = CrisisEngine.buildDirectedCrisis(
+        bufferedDirectedPayload,
+        crisisQueue.slice(0, s.crisisIndex)
+      );
+      if (directed) {
+        crisis = directed;
+        crisisQueue[s.crisisIndex] = directed;
+        GameState.addLogEntry('AI DIRECTOR: Incoming crisis profile adjusted from route telemetry.', 'system');
+      }
+      bufferedDirectedPayload = null;
+    }
+
+    const reinforcedGlassTrigger = crisis.reinforcedGlassAutoRepair || (
+      crisis.type &&
+      crisis.type.id === 'pressure_rupture' &&
+      GameState.hasUpgrade('reinforced_glass') &&
+      GameState.consumeStageBreachAutoRepair(s.stage)
+    );
+    if (reinforcedGlassTrigger) {
+      crisis.reinforcedGlassAutoRepair = true;
+      GameState.addLogEntry('Reinforced Glass auto-repaired the first hull breach this stage.', 'success');
+      pushConsequenceChip('REINFORCED GLASS AUTO-REPAIR', 'good');
+      captureTimeline('upgrade', 'Reinforced Glass Triggered', 'First hull breach auto-resolved.', 'good');
+      GameState.recordCrisisCleared(false);
+      GameState.advanceCrisisIndex();
+      applyStageBossClearReward(crisis);
+      updateAllPanels();
+      renderEventLog();
+      setTimeout(() => proceedAfterCrisis(), 450);
+      return;
+    }
 
     // Apply action locks
     CrisisEngine.applyActionLocks(crisis);
@@ -1896,6 +2380,7 @@ const UI = (() => {
     }
 
     renderEventLog();
+    primeBufferedDirectedCrisis();
   }
 
   function showStageTransition() {
@@ -1994,6 +2479,17 @@ const UI = (() => {
     updateAllPanels();
   }
 
+  function continueFromStageOverlay() {
+    if (els.stageOverlay.classList.contains('hidden')) return;
+    els.stageOverlay.classList.add('hidden');
+    stageTransition = false;
+    if (GameState.isGameOver()) {
+      showGameOverScreen();
+      return;
+    }
+    beginStageNodeSelection();
+  }
+
   function resolveCampaignEnding() {
     const tracks = GameState.getTracks();
     const crewAlive = GameState.getAliveCrewCount();
@@ -2090,7 +2586,7 @@ const UI = (() => {
     }
   }
 
-  function executeAction(actionIndex) {
+  function executeAction(actionIndex, opts = {}) {
     const s = GameState.get();
     if (!s.activeCrisis || s.gameOver) return;
 
@@ -2099,6 +2595,34 @@ const UI = (() => {
     if (!action || !action.available || action.locked) {
       playAlertSound();
       return;
+    }
+    if (!opts.skipHesitation && isActionHesitating(actionIndex)) {
+      return;
+    }
+
+    if (shouldApplyHesitation(action, { ...opts, actionIndex })) {
+      if (!opts.skipHesitation && action.executionGate && action.executionGate.mode === 'hold') {
+        startHesitation(actionIndex, action, () => {});
+        return;
+      }
+      startHesitation(actionIndex, action, () => {
+        executeAction(actionIndex, { ...opts, skipHesitation: true });
+      });
+      return;
+    }
+
+    if (!opts.bypassGate && action.executionGate) {
+      const mode = action.executionGate.mode || 'tap';
+      if (mode === 'hold') {
+        const btn = els.actionButtons ? els.actionButtons.querySelector(`.action-btn[data-action="${actionIndex}"]`) : null;
+        startHoldGate(actionIndex, btn, !!opts.holdViaKey, opts.holdKey || action.key);
+        return;
+      }
+      if (mode === 'key_sequence' || mode === 'grid_calibration') {
+        if (startManualOverride(actionIndex, action.executionGate)) {
+          return;
+        }
+      }
     }
 
     const tracksBefore = GameState.getTracks();
@@ -2118,7 +2642,7 @@ const UI = (() => {
       oxygenCanisters: s.oxygenCanisters
     };
 
-    const result = CrisisEngine.resolveAction(crisis, actionIndex);
+    const result = CrisisEngine.resolveAction(crisis, actionIndex, opts);
 
     // Show assignment dialogue if action used a crew role
     if (action.roleRequired && action.available && !result.countermanded && !result.trustRefusal) {
@@ -2144,7 +2668,41 @@ const UI = (() => {
       return;
     }
 
+    if (result.gateFailed) {
+      GameState.addLogEntry(result.message, 'warning');
+      if (result.gateMode === 'key_sequence') {
+        GameState.addLogEntry('System Backfire: all active crew suffered neural feedback (-5 health).', 'damage');
+      }
+      if (result.crewKilled) {
+        GameState.addLogEntry(`${s.crew[result.crewKilled].name} did not survive the override backfire.`, 'crew');
+        pendingDeathScene = result.crewKilled;
+      }
+      emitTrackConsequences(tracksBefore, GameState.getTracks());
+      emitMutinyConsequences(mutinyBefore, GameState.getMutinyRisk());
+      emitSupplyConsequences(suppliesBefore, {
+        repairKits: s.repairKits,
+        medPacks: s.medPacks,
+        oxygenCanisters: s.oxygenCanisters
+      });
+      renderEventLog();
+      updateAllPanels();
+      triggerScreenFlicker();
+      pushConsequenceChip('FUMBLE — PARTIAL COSTS', 'danger');
+      playFailureGroan();
+      if (s.gameOver) {
+        showGameOverScreen();
+      }
+      return;
+    }
+
     stopTimer();
+
+    if (opts.gateSucceeded && (opts.gateMode === 'key_sequence' || opts.gateMode === 'grid_calibration')) {
+      GameState.modifyPower(5, 'manual_override');
+      const bonusStreak = GameState.incrementCrisisStreak();
+      pushConsequenceChip('MANUAL OVERRIDE +5 POWER', 'good');
+      pushConsequenceChip(`OVERRIDE STREAK +1 (x${bonusStreak})`, 'good');
+    }
 
     // Log result
     GameState.addLogEntry(result.message, result.resolved ? 'success' : 'system');
@@ -2159,6 +2717,9 @@ const UI = (() => {
     if (result.jackpot) {
       pushConsequenceChip(result.jackpot.label || 'JACKPOT', 'good');
       GameState.addLogEntry(result.jackpot.message || 'High-risk action produced a major upside.', 'success');
+    }
+    if (result.clutchSaved) {
+      pushConsequenceChip('CLUTCH SAVE', 'good');
     }
 
     emitStrongDecisionReward(action, result, crisis);
@@ -2227,6 +2788,7 @@ const UI = (() => {
 
     maybeReactiveDialogue('postAction', result);
     renderEventLog();
+    playSuccessChime();
 
     if (result.resolved || result.success) {
       // Crisis resolved
@@ -2312,7 +2874,7 @@ const UI = (() => {
     renderEventLog();
     updateAllPanels();
     triggerScreenFlicker();
-    playAlertSound();
+    playFailureGroan();
 
     if (s.gameOver) {
       showGameOverScreen();
@@ -2493,6 +3055,9 @@ const UI = (() => {
     const s = GameState.get();
     if (!s.activeCrisis) return;
 
+    timerPaused = false;
+    timerPauseReason = '';
+
     const crisis = s.activeCrisis;
     const severity = crisis.severity;
 
@@ -2508,13 +3073,18 @@ const UI = (() => {
   function startCountdownTimer(crisis, s) {
     let remaining = crisis.timeLimit;
     const total = crisis.timeLimit;
+    activeCountdownRemaining = remaining;
+    activeCountdownTotal = total;
 
     updateTimerDisplay(remaining, total);
     showTimerElements(true);
 
     timerInterval = setInterval(() => {
+      if (timerPaused) return;
       remaining--;
       s.activeCrisisTimer = remaining;
+      activeCountdownRemaining = remaining;
+      activeCountdownTotal = total;
 
       updateTimerDisplay(remaining, total);
 
@@ -2537,6 +3107,14 @@ const UI = (() => {
         }
       }
 
+      if (total > 0 && (remaining / total) <= 0.2 && remaining > 0) {
+        const overlap = 1
+          + (crisis.stageBoss ? 1 : 0)
+          + (crisis.complication ? 1 : 0)
+          + (crisis.severity === 'Cascading' ? 1 : 0);
+        triggerIntenseShake(crisis.severity, overlap);
+      }
+
       if (remaining <= 0) {
         handleCrisisTimeout();
       }
@@ -2553,6 +3131,7 @@ const UI = (() => {
 
     // Passive resource drain every 30 seconds based on crisis type
     passiveDrainInterval = setInterval(() => {
+      if (timerPaused) return;
       if (s.gameOver || !s.activeCrisis) {
         clearInterval(passiveDrainInterval);
         passiveDrainInterval = null;
@@ -2612,6 +3191,38 @@ const UI = (() => {
       clearInterval(passiveDrainInterval);
       passiveDrainInterval = null;
     }
+    timerPaused = false;
+    timerPauseReason = '';
+    activeCountdownRemaining = 0;
+    activeCountdownTotal = 0;
+    stopShake();
+    if (activeHoldGate) {
+      if (activeHoldGate.rafId) cancelAnimationFrame(activeHoldGate.rafId);
+      if (activeHoldGate.buttonEl) {
+        activeHoldGate.buttonEl.classList.remove('holding');
+        activeHoldGate.buttonEl.style.removeProperty('--hold-progress');
+      }
+      activeHoldGate = null;
+    }
+    if (activeOverrideMiniGame) {
+      const shouldResume = activeOverrideMiniGame.shouldPause;
+      if (activeOverrideMiniGame.rafId) cancelAnimationFrame(activeOverrideMiniGame.rafId);
+      activeOverrideMiniGame = null;
+      if (els.overrideOverlay) els.overrideOverlay.classList.add('hidden');
+      if (shouldResume) resumeCrisisTimer('manual_override_cancel');
+    }
+  }
+
+  function pauseCrisisTimer(reason = 'manual_override') {
+    timerPaused = true;
+    timerPauseReason = reason;
+    window.dispatchEvent(new CustomEvent('dz:timer-control', { detail: { paused: true, reason } }));
+  }
+
+  function resumeCrisisTimer(reason = 'manual_override') {
+    timerPaused = false;
+    timerPauseReason = '';
+    window.dispatchEvent(new CustomEvent('dz:timer-control', { detail: { paused: false, reason } }));
   }
 
   function updateTimerDisplay(remaining, total) {
@@ -2699,6 +3310,8 @@ const UI = (() => {
     } else {
       document.body.classList.remove('hull-critical');
     }
+
+    updateAdaptiveAudio();
   }
 
   function updateCrewPanel() {
@@ -2894,14 +3507,42 @@ const UI = (() => {
       const roleTag = action.roleName ? `<span class="action-role">[${action.roleName}]</span>` : '';
       const actionIntel = getActionIntel(action, crisis, s.stage);
       const sublabel = actionIntel ? `<span class="action-sublabel">${actionIntel}</span>` : '';
+      const gateMode = action.executionGate && action.executionGate.mode ? action.executionGate.mode : 'tap';
+      const gateTag = gateMode !== 'tap' ? `<span class="action-gate-tag">${gateMode.replace('_', ' ').toUpperCase()}</span>` : '';
 
-      return `<button class="${classes}" ${disabled} data-action="${i}" onclick="window.__depthZeroAction(${i})">
+      return `<button type="button" class="${classes}" ${disabled} data-action="${i}" data-gate="${gateMode}">
         <span class="action-key">${action.key}</span>
         <span class="action-label">${action.label}</span>
         ${sublabel}
+        ${gateTag}
         ${roleTag}${lockLabel}
       </button>`;
     }).join('');
+
+    els.actionButtons.querySelectorAll('.action-btn[data-action]').forEach(btn => {
+      const idx = parseInt(btn.getAttribute('data-action'), 10);
+      const action = crisis.actions[idx];
+      if (!action || btn.disabled) return;
+
+      if (action.executionGate && action.executionGate.mode === 'hold') {
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          executeAction(idx, { holdViaKey: false });
+        });
+        btn.addEventListener('mouseup', () => {
+          if (activeHoldGate && !activeHoldGate.viaKey && activeHoldGate.actionIndex === idx) {
+            releaseHoldGate(false);
+          }
+        });
+        btn.addEventListener('mouseleave', () => {
+          if (activeHoldGate && !activeHoldGate.viaKey && activeHoldGate.actionIndex === idx) {
+            releaseHoldGate(false);
+          }
+        });
+      } else {
+        btn.addEventListener('click', () => executeAction(idx));
+      }
+    });
   }
 
   function getActionIntel(action, crisis, stage) {
@@ -2945,6 +3586,354 @@ const UI = (() => {
     return hints.slice(0, 2).join(' • ');
   }
 
+  function getEffectiveTiming(baseMs) {
+    const s = GameState.get();
+    let ms = Math.max(250, baseMs || 0);
+    if (GameState.hasUpgrade('adrenaline_shots') && s.hull < 20) {
+      ms = Math.max(250, Math.floor(ms * 0.75));
+    }
+    return ms;
+  }
+
+  function isActionHesitating(actionIndex) {
+    const btn = els.actionButtons ? els.actionButtons.querySelector(`.action-btn[data-action="${actionIndex}"]`) : null;
+    return !!(btn && btn.classList.contains('refusal-delay'));
+  }
+
+  function shouldApplyHesitation(action, opts = {}) {
+    if (!action || !action.roleRequired) return false;
+    if (opts.skipHesitation) return false;
+    if (opts.gateFailed) return false;
+    if (isActionHesitating(opts.actionIndex)) return false;
+    const trust = GameState.getTrack('trust');
+    return trust < 3;
+  }
+
+  function startHesitation(actionIndex, action, continuation) {
+    const btn = els.actionButtons ? els.actionButtons.querySelector(`.action-btn[data-action="${actionIndex}"]`) : null;
+    const baseMs = 1500;
+    const waitMs = getEffectiveTiming(baseMs);
+    if (btn) {
+      btn.classList.add('refusal-delay');
+      btn.disabled = true;
+    }
+    window.dispatchEvent(new CustomEvent('dz:action-gate', {
+      detail: {
+        phase: 'hesitation_start',
+        crisisId: GameState.get().activeCrisis ? GameState.get().activeCrisis.id : null,
+        actionIndex,
+        mode: 'hesitation'
+      }
+    }));
+    setTimeout(() => {
+      if (btn) {
+        btn.classList.remove('refusal-delay');
+        btn.disabled = false;
+      }
+      window.dispatchEvent(new CustomEvent('dz:action-gate', {
+        detail: {
+          phase: 'hesitation_end',
+          crisisId: GameState.get().activeCrisis ? GameState.get().activeCrisis.id : null,
+          actionIndex,
+          mode: 'hesitation',
+          success: true
+        }
+      }));
+      continuation();
+    }, waitMs);
+  }
+
+  function handleActionKeyPress(actionIndex, key) {
+    const s = GameState.get();
+    if (!s.activeCrisis || !s.activeCrisis.actions[actionIndex]) return;
+    const action = s.activeCrisis.actions[actionIndex];
+    if (!action || !action.available || action.locked) return;
+
+    if (action.executionGate && action.executionGate.mode === 'hold') {
+      executeAction(actionIndex, { holdViaKey: true, holdKey: key });
+      return;
+    }
+    executeAction(actionIndex);
+  }
+
+  function startHoldGate(actionIndex, buttonEl, viaKey = false, key = null) {
+    const s = GameState.get();
+    const crisis = s.activeCrisis;
+    if (!crisis) return;
+    const action = crisis.actions[actionIndex];
+    if (!action || !action.executionGate || action.executionGate.mode !== 'hold') return;
+    if (activeOverrideMiniGame || activeHoldGate) return;
+
+    const holdMs = getEffectiveTiming(action.executionGate.holdMs || 3000);
+    activeHoldGate = {
+      actionIndex,
+      buttonEl,
+      viaKey,
+      key,
+      holdMs,
+      startAt: performance.now(),
+      rafId: null,
+      completed: false
+    };
+
+    if (buttonEl) {
+      buttonEl.classList.add('holding');
+      buttonEl.style.setProperty('--hold-progress', '0');
+    }
+
+    window.dispatchEvent(new CustomEvent('dz:action-gate', {
+      detail: {
+        phase: 'start',
+        crisisId: crisis.id,
+        actionIndex,
+        mode: 'hold'
+      }
+    }));
+
+    const tick = (now) => {
+      if (!activeHoldGate || activeHoldGate.completed) return;
+      const elapsed = now - activeHoldGate.startAt;
+      const progress = Math.max(0, Math.min(1, elapsed / holdMs));
+      if (activeHoldGate.buttonEl) {
+        activeHoldGate.buttonEl.style.setProperty('--hold-progress', progress.toFixed(3));
+      }
+      window.dispatchEvent(new CustomEvent('dz:action-gate', {
+        detail: {
+          phase: 'progress',
+          crisisId: crisis.id,
+          actionIndex,
+          mode: 'hold',
+          progress
+        }
+      }));
+      if (progress >= 1) {
+        completeHoldGate();
+        return;
+      }
+      activeHoldGate.rafId = requestAnimationFrame(tick);
+    };
+    activeHoldGate.rafId = requestAnimationFrame(tick);
+  }
+
+  function completeHoldGate() {
+    if (!activeHoldGate) return;
+    const { actionIndex, buttonEl } = activeHoldGate;
+    if (activeHoldGate.rafId) cancelAnimationFrame(activeHoldGate.rafId);
+    activeHoldGate.completed = true;
+    if (buttonEl) {
+      buttonEl.classList.remove('holding');
+      buttonEl.style.removeProperty('--hold-progress');
+    }
+    const crisis = GameState.get().activeCrisis;
+    window.dispatchEvent(new CustomEvent('dz:action-gate', {
+      detail: {
+        phase: 'success',
+        crisisId: crisis ? crisis.id : null,
+        actionIndex,
+        mode: 'hold',
+        success: true
+      }
+    }));
+    GameState.recordOverrideStat('hold', true);
+    activeHoldGate = null;
+    executeAction(actionIndex, { bypassGate: true, gateSucceeded: true, gateMode: 'hold' });
+  }
+
+  function releaseHoldGate(isForcedFailure = false) {
+    if (!activeHoldGate) return;
+    const { actionIndex, buttonEl, completed, rafId } = activeHoldGate;
+    if (rafId) cancelAnimationFrame(rafId);
+    if (buttonEl) {
+      buttonEl.classList.remove('holding');
+      buttonEl.style.removeProperty('--hold-progress');
+    }
+    const crisis = GameState.get().activeCrisis;
+    if (!completed || isForcedFailure) {
+      window.dispatchEvent(new CustomEvent('dz:action-gate', {
+        detail: {
+          phase: 'fail',
+          crisisId: crisis ? crisis.id : null,
+          actionIndex,
+          mode: 'hold',
+          success: false
+        }
+      }));
+      GameState.recordOverrideStat('hold', false);
+      activeHoldGate = null;
+      executeAction(actionIndex, { bypassGate: true, gateFailed: true, gateMode: 'hold', skipHesitation: true });
+      return;
+    }
+    activeHoldGate = null;
+  }
+
+  function buildOverrideSequence(count = 5) {
+    const tokens = ['X', 'B', 'Y', 'A'];
+    const seq = [];
+    for (let i = 0; i < count; i++) {
+      seq.push(tokens[Math.floor(Math.random() * tokens.length)]);
+    }
+    return seq;
+  }
+
+  function startManualOverride(actionIndex, gate) {
+    if (!gate || gate.mode === 'tap') return false;
+    if (!els.overrideOverlay) return false;
+    if (activeOverrideMiniGame) return true;
+
+    const s = GameState.get();
+    const crisis = s.activeCrisis;
+    if (!crisis) return false;
+
+    const baseMs = gate.mode === 'grid_calibration' ? (gate.miniGameMs || 2000) : (gate.miniGameMs || 3000);
+    const totalMs = getEffectiveTiming(baseMs + (GameState.hasUpgrade('neural_link') ? 1000 : 0));
+    const shouldPause = gate.pauseMainTimer !== false;
+    if (shouldPause) pauseCrisisTimer('manual_override');
+
+    activeOverrideMiniGame = {
+      mode: gate.mode,
+      actionIndex,
+      crisisId: crisis.id,
+      totalMs,
+      endAt: performance.now() + totalMs,
+      rafId: null,
+      shouldPause,
+      sequence: [],
+      entered: [],
+      targets: new Set(),
+      clicked: new Set()
+    };
+
+    els.overrideOverlay.classList.remove('hidden');
+    els.overrideGrid.innerHTML = '';
+    els.overrideSequence.textContent = '';
+    els.overrideSubtitle.textContent = '';
+
+    if (gate.mode === 'key_sequence') {
+      const keyCount = gate.keyCount || 5;
+      activeOverrideMiniGame.sequence = buildOverrideSequence(keyCount);
+      els.overrideTitle.textContent = 'SYSTEMS DECRYPTION';
+      els.overrideSubtitle.textContent = 'Type the sequence before timeout';
+      els.overrideSequence.textContent = activeOverrideMiniGame.sequence.join('-');
+    } else if (gate.mode === 'grid_calibration') {
+      els.overrideTitle.textContent = 'GRID CALIBRATION';
+      els.overrideSubtitle.textContent = 'Click the 3 red zones before timeout';
+      const pool = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+      while (activeOverrideMiniGame.targets.size < 3 && pool.length > 0) {
+        const idx = Math.floor(Math.random() * pool.length);
+        const pick = pool.splice(idx, 1)[0];
+        activeOverrideMiniGame.targets.add(pick);
+      }
+      for (let i = 0; i < 9; i++) {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'override-grid-cell';
+        if (activeOverrideMiniGame.targets.has(i)) cell.classList.add('target');
+        cell.textContent = '';
+        cell.addEventListener('click', () => {
+          if (!activeOverrideMiniGame || activeOverrideMiniGame.mode !== 'grid_calibration') return;
+          if (activeOverrideMiniGame.targets.has(i)) {
+            activeOverrideMiniGame.clicked.add(i);
+            cell.classList.add('hit');
+            if (activeOverrideMiniGame.clicked.size >= activeOverrideMiniGame.targets.size) {
+              finishManualOverride(true);
+            }
+          } else {
+            finishManualOverride(false);
+          }
+        });
+        els.overrideGrid.appendChild(cell);
+      }
+    } else {
+      activeOverrideMiniGame = null;
+      if (shouldPause) resumeCrisisTimer('manual_override');
+      els.overrideOverlay.classList.add('hidden');
+      return false;
+    }
+
+    window.dispatchEvent(new CustomEvent('dz:action-gate', {
+      detail: {
+        phase: 'start',
+        crisisId: crisis.id,
+        actionIndex,
+        mode: gate.mode
+      }
+    }));
+
+    const tick = (now) => {
+      if (!activeOverrideMiniGame) return;
+      const remainMs = Math.max(0, activeOverrideMiniGame.endAt - now);
+      els.overrideTimer.textContent = `${(remainMs / 1000).toFixed(2)}s`;
+      window.dispatchEvent(new CustomEvent('dz:action-gate', {
+        detail: {
+          phase: 'progress',
+          crisisId: activeOverrideMiniGame.crisisId,
+          actionIndex: activeOverrideMiniGame.actionIndex,
+          mode: activeOverrideMiniGame.mode,
+          progress: 1 - (remainMs / activeOverrideMiniGame.totalMs)
+        }
+      }));
+      if (remainMs <= 0) {
+        finishManualOverride(false);
+        return;
+      }
+      activeOverrideMiniGame.rafId = requestAnimationFrame(tick);
+    };
+    activeOverrideMiniGame.rafId = requestAnimationFrame(tick);
+    return true;
+  }
+
+  function handleOverrideKeydown(e) {
+    if (!activeOverrideMiniGame) return;
+    if (activeOverrideMiniGame.mode !== 'key_sequence') return;
+
+    const key = String(e.key || '').toUpperCase();
+    if (!['A', 'B', 'X', 'Y'].includes(key)) return;
+    e.preventDefault();
+    activeOverrideMiniGame.entered.push(key);
+    els.overrideSubtitle.textContent = activeOverrideMiniGame.entered.join('-');
+
+    const expected = activeOverrideMiniGame.sequence[activeOverrideMiniGame.entered.length - 1];
+    if (key !== expected) {
+      finishManualOverride(false);
+      return;
+    }
+    if (activeOverrideMiniGame.entered.length >= activeOverrideMiniGame.sequence.length) {
+      finishManualOverride(true);
+    }
+  }
+
+  function finishManualOverride(success) {
+    if (!activeOverrideMiniGame) return;
+    const game = activeOverrideMiniGame;
+    if (game.rafId) cancelAnimationFrame(game.rafId);
+    activeOverrideMiniGame = null;
+    els.overrideOverlay.classList.add('hidden');
+    els.overrideGrid.innerHTML = '';
+    els.overrideSequence.textContent = '';
+    els.overrideSubtitle.textContent = '';
+    els.overrideTimer.textContent = '';
+    if (game.shouldPause) resumeCrisisTimer('manual_override');
+
+    GameState.recordOverrideStat(game.mode === 'key_sequence' ? 'keySequence' : 'grid', !!success);
+    window.dispatchEvent(new CustomEvent('dz:action-gate', {
+      detail: {
+        phase: success ? 'success' : 'fail',
+        crisisId: game.crisisId,
+        actionIndex: game.actionIndex,
+        mode: game.mode,
+        success
+      }
+    }));
+
+    executeAction(game.actionIndex, {
+      bypassGate: true,
+      gateSucceeded: !!success,
+      gateFailed: !success,
+      gateMode: game.mode,
+      skipHesitation: true
+    });
+  }
+
   function renderCrisisResolved() {
     els.crisisPanel.classList.remove('active');
     els.crisisPanel.classList.add('resolved');
@@ -2955,10 +3944,6 @@ const UI = (() => {
   function renderEventLog() {
     const s = GameState.get();
     const visibleEntries = s.eventLog.slice(0, 20);
-
-    // Only re-render if the number of entries changed or it's a completely new log
-    // to prevent restarting the typing animation on every tick.
-    if (els.eventLog.children.length === visibleEntries.length) return;
 
     els.eventLog.innerHTML = visibleEntries.map((entry, index) => {
       const typeClass = entry.type ? `log-${entry.type}` : 'log-system';
@@ -3021,6 +4006,46 @@ const UI = (() => {
       void panelHeader.offsetWidth; // force reflow
       panelHeader.classList.add('sonar-active');
       setTimeout(() => panelHeader.classList.remove('sonar-active'), 1300);
+    }
+  }
+
+  function triggerIntenseShake(severity, overlap = 1) {
+    const sevFactor = severity === 'Cascading' ? 1.45 : (severity === 'Critical' ? 1.2 : 1);
+    shakeState.active = true;
+    shakeState.intensity = Math.max(shakeState.intensity, sevFactor);
+    shakeState.overlap = Math.max(1, overlap || 1);
+    shakeState.endAt = Date.now() + 700;
+
+    if (!shakeRaf) {
+      const tick = () => {
+        if (!shakeState.active || Date.now() > shakeState.endAt || !gameLoopActive) {
+          stopShake();
+          return;
+        }
+        const amp = 1.5 * shakeState.intensity * shakeState.overlap;
+        const x = (Math.random() * 2 - 1) * amp;
+        const y = (Math.random() * 2 - 1) * amp;
+        const rot = (Math.random() * 2 - 1) * 0.25 * shakeState.intensity;
+        if (els.gameScreen) {
+          els.gameScreen.style.transform = `translate3d(${x}px, ${y}px, 0) rotate(${rot}deg)`;
+        }
+        shakeRaf = requestAnimationFrame(tick);
+      };
+      shakeRaf = requestAnimationFrame(tick);
+    }
+  }
+
+  function stopShake() {
+    shakeState.active = false;
+    shakeState.intensity = 0;
+    shakeState.overlap = 1;
+    shakeState.endAt = 0;
+    if (shakeRaf) {
+      cancelAnimationFrame(shakeRaf);
+      shakeRaf = null;
+    }
+    if (els.gameScreen) {
+      els.gameScreen.style.transform = '';
     }
   }
 
@@ -3165,6 +4190,57 @@ const UI = (() => {
       const dir = delta > 0 ? '+' : '';
       pushConsequenceChip(`${label} ${dir}${delta}`, delta > 0 ? 'good' : 'warn');
     });
+  }
+
+  function handleStatChangeEvent(event) {
+    if (!event || !event.detail) return;
+    const { stat, delta } = event.detail;
+    if (!delta || !stat) return;
+    spawnFloatingText(stat, delta);
+  }
+
+  function getFloatingAnchor(stat) {
+    switch (stat) {
+      case 'hull': return els.hullValue || els.hullBar;
+      case 'power': return els.powerValue || els.powerBar;
+      case 'oxygen': return els.oxygenValue || els.oxygenBar;
+      case 'trust': return document.getElementById('track-trust-value') || document.getElementById('track-trust');
+      case 'drill': return document.getElementById('track-drill-value') || document.getElementById('track-drill');
+      case 'signal': return document.getElementById('track-signal-value') || document.getElementById('track-signal');
+      case 'mutinyRisk': return els.consequenceStrip || els.stageValue;
+      default: return els.consequenceStrip || els.statusPanel || document.body;
+    }
+  }
+
+  function spawnFloatingText(stat, delta) {
+    const anchor = getFloatingAnchor(stat);
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const layer = els.floatingLayer || document.body;
+    const el = document.createElement('div');
+    el.className = `floating-text ${delta > 0 ? 'positive' : 'negative'}`;
+    const sign = delta > 0 ? '+' : '';
+    const labelMap = {
+      hull: 'HULL',
+      power: 'POWER',
+      oxygen: 'O2',
+      trust: 'TRUST',
+      drill: 'DRILL',
+      signal: 'SIGNAL',
+      mutinyRisk: 'MUTINY RISK'
+    };
+    const label = labelMap[stat] || String(stat).toUpperCase();
+    el.textContent = `${label} ${sign}${delta}`;
+    el.style.left = `${rect.left + rect.width / 2}px`;
+    el.style.top = `${rect.top - 4}px`;
+    layer.appendChild(el);
+
+    requestAnimationFrame(() => {
+      el.classList.add('animate');
+    });
+    setTimeout(() => {
+      el.remove();
+    }, 700);
   }
 
   function resolveReadyDelayedEchoes() {
@@ -3363,6 +4439,7 @@ const UI = (() => {
 
     event.choices.forEach(choice => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'action-btn';
       btn.textContent = choice.label;
       btn.addEventListener('click', () => {
@@ -3551,7 +4628,41 @@ const UI = (() => {
   }
 
   function closeMapOverlay() {
+    if (pendingStageNodeSelection || mapNodeSelectionInFlight) {
+      GameState.addLogEntry('Route selection required before stage operations can begin.', 'warning');
+      renderEventLog();
+      return;
+    }
     els.mapOverlay.classList.add('hidden');
+  }
+
+  async function handleMapNodeSelect(nodeId) {
+    if (!pendingStageNodeSelection) return;
+    if (mapNodeSelectionInFlight) return;
+    const node = (stageMapNodes || []).find(entry => entry.id === nodeId);
+    if (!node) return;
+
+    mapNodeSelectionInFlight = true;
+    selectedStageNode = node;
+    renderMapOverlay();
+    try {
+      stageSeedPayload = await requestStageSeedPayload(node);
+    } catch {
+      stageSeedPayload = CrisisEngine.getFallbackDirectedCrisis(getDirectorStateSnapshot(), node);
+    } finally {
+      pendingStageNodeSelection = false;
+      mapNodeSelectionInFlight = false;
+    }
+
+    captureTimeline('map_node', `Node Selected: ${node.name}`, `${node.type.toUpperCase()} / ${node.risk.toUpperCase()}`, node.risk === 'high' ? 'warn' : 'neutral');
+    GameState.addLogEntry(`NAV ROUTE LOCKED: ${node.name} [${node.type.toUpperCase()} / ${node.risk.toUpperCase()}]`, 'system');
+    pushConsequenceChip(`ROUTE ${node.name.toUpperCase()}`, node.risk === 'high' ? 'warn' : 'good');
+
+    generateCrisisQueue();
+    closeMapOverlay();
+    updateAllPanels();
+    renderEventLog();
+    startNextCrisis();
   }
 
   function renderMapOverlay() {
@@ -3574,6 +4685,29 @@ const UI = (() => {
       `;
     }).join('');
 
+    if (els.mapAiNodes) {
+      if (!stageMapNodes || stageMapNodes.length === 0) {
+        els.mapAiNodes.innerHTML = '<div class="map-zone-status">Awaiting director node feed...</div>';
+      } else {
+        els.mapAiNodes.innerHTML = stageMapNodes.map(node => {
+          const active = selectedStageNode && selectedStageNode.id === node.id ? ' active' : '';
+          const disabled = pendingStageNodeSelection && !mapNodeSelectionInFlight ? '' : ' disabled';
+          return `
+            <button type="button" class="map-node-btn${active}" data-node-id="${node.id}"${disabled}>
+              ${node.name}
+              <span class="map-node-meta">${node.type.toUpperCase()} • RISK ${node.risk.toUpperCase()}</span>
+            </button>
+          `;
+        }).join('');
+        els.mapAiNodes.querySelectorAll('[data-node-id]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            handleMapNodeSelect(btn.getAttribute('data-node-id'));
+          });
+        });
+      }
+    }
+
     // Update Heal Select
     const injuredCrew = Object.keys(s.crew).filter(role => s.crew[role].status === 'injured');
     els.mapHealSelect.innerHTML = '<option value="">Select Crew to Heal</option>' + 
@@ -3585,9 +4719,10 @@ const UI = (() => {
       compZones.map(z => `<option value="${z}">${z}</option>`).join('');
 
     // Update Buttons
-    els.mapTaskHeal.disabled = s.medPacks <= 0 || injuredCrew.length === 0;
-    els.mapTaskHull.disabled = s.repairKits <= 0 || s.hull >= 100;
-    els.mapTaskZone.disabled = s.repairKits <= 0 || compZones.length === 0;
+    const routeLock = pendingStageNodeSelection || mapNodeSelectionInFlight;
+    els.mapTaskHeal.disabled = routeLock || s.medPacks <= 0 || injuredCrew.length === 0;
+    els.mapTaskHull.disabled = routeLock || s.repairKits <= 0 || s.hull >= 100;
+    els.mapTaskZone.disabled = routeLock || s.repairKits <= 0 || compZones.length === 0;
   }
 
   function handleMapHeal() {

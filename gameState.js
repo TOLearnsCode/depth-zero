@@ -224,6 +224,15 @@ const GameState = (() => {
     return Math.max(min, Math.min(max, value));
   }
 
+  function emitEvent(name, detail) {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    } catch {
+      // Ignore event dispatch failures in non-browser contexts.
+    }
+  }
+
   function createFreshState() {
     const hasPermanentBuff = localStorage.getItem(STORAGE_KEY_PERMANENT_BUFF) === 'true';
     return {
@@ -311,6 +320,17 @@ const GameState = (() => {
 
       // Run timeline nodes for post-run recap
       timelineNodes: [],
+      blackboxLog: [],
+      pointOfNoReturnNodeId: null,
+      stageBreachAutoRepaired: {},
+      overrideStats: {
+        holdSuccess: 0,
+        holdFail: 0,
+        keySequenceSuccess: 0,
+        keySequenceFail: 0,
+        gridSuccess: 0,
+        gridFail: 0
+      },
 
       // End-run badges/titles
       runBadges: [],
@@ -374,23 +394,119 @@ const GameState = (() => {
     return state;
   }
 
+  function isGameOver() {
+    return !!(state && state.gameOver);
+  }
+
+  function makeBlackboxSnapshot() {
+    return {
+      hull: state.hull,
+      power: state.power,
+      oxygen: state.oxygen,
+      stage: state.stage,
+      crisisIndex: state.crisisIndex,
+      tracks: { ...state.tracks }
+    };
+  }
+
+  function addBlackboxNode(node) {
+    if (!node) return null;
+    const entry = {
+      id: node.id || `bb_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      time: Date.now(),
+      stage: state.stage,
+      crisisIndex: state.crisisIndex,
+      type: node.type || 'event',
+      title: node.title || 'Event',
+      detail: node.detail || '',
+      tone: node.tone || 'neutral',
+      snapshot: node.snapshot || makeBlackboxSnapshot()
+    };
+    state.blackboxLog.push(entry);
+    if (state.blackboxLog.length > 120) {
+      state.blackboxLog.shift();
+    }
+    emitEvent('dz:blackbox-node', {
+      node: { ...entry },
+      pointOfNoReturn: state.pointOfNoReturnNodeId === entry.id
+    });
+    return entry;
+  }
+
+  function markPointOfNoReturn(stat, before, after) {
+    if (before > 0 && after <= 0 && !state.pointOfNoReturnNodeId) {
+      const node = addBlackboxNode({
+        type: 'point_of_no_return',
+        title: 'POINT OF NO RETURN',
+        detail: `${String(stat).toUpperCase()} reached 0.`,
+        tone: 'danger'
+      });
+      if (node) {
+        state.pointOfNoReturnNodeId = node.id;
+        emitEvent('dz:blackbox-node', {
+          node: { ...node },
+          pointOfNoReturn: true
+        });
+      }
+    }
+  }
+
   // ---- Resource Modifiers ----
 
-  function modifyHull(delta) {
+  function modifyHull(delta, source = 'system') {
+    const before = state.hull;
     state.hull = Math.max(0, Math.min(100, state.hull + delta));
+    const after = state.hull;
+    const appliedDelta = after - before;
+    if (appliedDelta !== 0) {
+      emitEvent('dz:stat-change', {
+        stat: 'hull',
+        before,
+        after,
+        delta: appliedDelta,
+        source
+      });
+    }
+    markPointOfNoReturn('hull', before, after);
     if (state.hull <= 0) {
       triggerGameOver('Catastrophic hull implosion. Hadal-6 is lost.');
     }
     return state.hull;
   }
 
-  function modifyPower(delta) {
+  function modifyPower(delta, source = 'system') {
+    const before = state.power;
     state.power = Math.max(0, Math.min(100, state.power + delta));
+    const after = state.power;
+    const appliedDelta = after - before;
+    if (appliedDelta !== 0) {
+      emitEvent('dz:stat-change', {
+        stat: 'power',
+        before,
+        after,
+        delta: appliedDelta,
+        source
+      });
+    }
+    markPointOfNoReturn('power', before, after);
     return state.power;
   }
 
-  function modifyOxygen(delta) {
+  function modifyOxygen(delta, source = 'system') {
+    const before = state.oxygen;
     state.oxygen = Math.max(0, Math.min(100, state.oxygen + delta));
+    const after = state.oxygen;
+    const appliedDelta = after - before;
+    if (appliedDelta !== 0) {
+      emitEvent('dz:stat-change', {
+        stat: 'oxygen',
+        before,
+        after,
+        delta: appliedDelta,
+        source
+      });
+    }
+    markPointOfNoReturn('oxygen', before, after);
     if (state.oxygen <= 0) {
       triggerGameOver('Oxygen depleted. No survivors.');
     }
@@ -570,6 +686,7 @@ const GameState = (() => {
   function completeStage() {
     state.stagesCompleted++;
     state.stage++;
+    state.depth += 250;
     state.crisisIndex = 0;
     state.crisesCleared = 0;
     state.crisisSkipped = 0;
@@ -704,6 +821,8 @@ const GameState = (() => {
       compromisedZones: Object.keys(state.compromisedZones),
       badges: (state.runBadges || []).slice(),
       timeline: (state.timelineNodes || []).slice(-20),
+      blackbox: (state.blackboxLog || []).slice(-40),
+      pointOfNoReturnNodeId: state.pointOfNoReturnNodeId || null,
       weeklyMutator: state.weeklyMutator && state.weeklyMutator.enabled
         ? {
             enabled: true,
@@ -765,7 +884,10 @@ const GameState = (() => {
     { id: 'drill_start',     name: 'Accelerated Drill Prep',   cost: 60,  desc: 'Start with Drill 6',          apply: s => { s.tracks.drill = Math.max(s.tracks.drill, 6); } },
     { id: 'signal_dampener', name: 'Signal Dampener',           cost: 45,  desc: 'Start with Signal 3 (safer)', apply: s => { s.tracks.signal = 3; } },
     { id: 'streak_shield',   name: 'Momentum Buffer',           cost: 75,  desc: 'First streak break is forgiven (streak resets to 1 not 0)', apply: () => {} },
-    { id: 'crisis_intel',    name: 'Predictive Analytics',      cost: 80,  desc: '+3s on all crisis timers',    apply: () => {} }
+    { id: 'crisis_intel',    name: 'Predictive Analytics',      cost: 80,  desc: '+3s on all crisis timers',    apply: () => {} },
+    { id: 'reinforced_glass', name: 'Reinforced Glass',         cost: 95,  desc: 'First hull breach each stage auto-repairs', apply: () => {} },
+    { id: 'adrenaline_shots', name: 'Adrenaline Shots',         cost: 90,  desc: 'Crew actions 25% faster below 20% hull', apply: () => {} },
+    { id: 'neural_link',      name: 'Neural Link',              cost: 100, desc: 'Manual overrides get +1s timer', apply: () => {} }
   ];
 
   function getAbyssalData() {
@@ -851,6 +973,15 @@ const GameState = (() => {
     const old = state.mutinyRisk || 0;
     const next = clamp(old + delta, 0, 10);
     state.mutinyRisk = next;
+    if (next !== old) {
+      emitEvent('dz:stat-change', {
+        stat: 'mutinyRisk',
+        before: old,
+        after: next,
+        delta: next - old,
+        source: 'mutiny'
+      });
+    }
     return next;
   }
 
@@ -966,7 +1097,8 @@ const GameState = (() => {
 
   function addTimelineNode(node) {
     if (!node) return;
-    state.timelineNodes.push({
+    const entry = {
+      id: node.id || `tl_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
       time: Date.now(),
       stage: state.stage,
       crisisIndex: state.crisisIndex,
@@ -974,14 +1106,65 @@ const GameState = (() => {
       title: node.title || 'Event',
       detail: node.detail || '',
       tone: node.tone || 'neutral'
-    });
+    };
+    state.timelineNodes.push(entry);
     if (state.timelineNodes.length > 60) {
       state.timelineNodes.shift();
     }
+
+    addBlackboxNode({
+      id: `bb_${entry.id}`,
+      type: entry.type,
+      title: entry.title,
+      detail: entry.detail,
+      tone: entry.tone
+    });
   }
 
   function getTimelineNodes() {
     return (state.timelineNodes || []).map(node => ({ ...node }));
+  }
+
+  function getBlackboxLog() {
+    return (state.blackboxLog || []).map(node => ({
+      ...node,
+      snapshot: node.snapshot ? { ...node.snapshot, tracks: { ...(node.snapshot.tracks || {}) } } : null
+    }));
+  }
+
+  function getPointOfNoReturnNodeId() {
+    return state.pointOfNoReturnNodeId || null;
+  }
+
+  function consumeStageBreachAutoRepair(stage) {
+    const key = String(stage || state.stage || 1);
+    if (!state.stageBreachAutoRepaired) state.stageBreachAutoRepaired = {};
+    if (state.stageBreachAutoRepaired[key]) return false;
+    state.stageBreachAutoRepaired[key] = true;
+    return true;
+  }
+
+  function getOverrideStats() {
+    return { ...(state.overrideStats || {}) };
+  }
+
+  function recordOverrideStat(kind, success) {
+    if (!state.overrideStats) {
+      state.overrideStats = {
+        holdSuccess: 0,
+        holdFail: 0,
+        keySequenceSuccess: 0,
+        keySequenceFail: 0,
+        gridSuccess: 0,
+        gridFail: 0
+      };
+    }
+    const key = `${kind}${success ? 'Success' : 'Fail'}`;
+    if (!Object.prototype.hasOwnProperty.call(state.overrideStats, key)) {
+      state.overrideStats[key] = 0;
+    }
+    state.overrideStats[key] += 1;
+    return state.overrideStats[key];
   }
 
   // ---- Run Badges ----
@@ -1067,6 +1250,15 @@ const GameState = (() => {
     const oldVal = state.tracks[track];
     state.tracks[track] = clamp(state.tracks[track] + delta, 0, 10);
     const newVal = state.tracks[track];
+    if (newVal !== oldVal) {
+      emitEvent('dz:stat-change', {
+        stat: track,
+        before: oldVal,
+        after: newVal,
+        delta: newVal - oldVal,
+        source: 'track'
+      });
+    }
 
     // Trust directly influences mutiny pressure and crew sentiment.
     if (track === 'trust' && delta !== 0) {
@@ -1257,6 +1449,7 @@ const GameState = (() => {
     // Core
     init,
     get,
+    isGameOver,
 
     // Resources
     modifyHull,
@@ -1325,6 +1518,11 @@ const GameState = (() => {
     getDelayedEchoQueue,
     addTimelineNode,
     getTimelineNodes,
+    getBlackboxLog,
+    getPointOfNoReturnNodeId,
+    consumeStageBreachAutoRepair,
+    getOverrideStats,
+    recordOverrideStat,
     setRunBadges,
     getRunBadges,
     applyWeeklyMutator,

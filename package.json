@@ -1,0 +1,12 @@
+{
+  "name": "depth-zero",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check gameState.js && node --check crisisEngine.js && node --check ui.js && node --check api/director.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.0"
+  }
+}
