@@ -253,9 +253,39 @@ function normalizeMapResponse(raw, gameState) {
     : (raw && Array.isArray(raw.nodes) ? raw.nodes : []);
   const normalized = rawNodes.map((n, idx) => normalizeNode(n, idx)).filter(Boolean).slice(0, 3);
   const fallback = fallbackMapNodes(gameState);
+
+  const keyFor = (node) => `${String(node.id)}|${String(node.name).toLowerCase()}|${String(node.type)}`;
+  const used = new Set();
+  const consumeFallback = () => {
+    for (const candidate of fallback) {
+      const key = keyFor(candidate);
+      if (!used.has(key)) return { ...candidate };
+    }
+    return {
+      id: `node_${Math.floor(Math.random() * 9000) + 1000}`,
+      name: `Sector ${Math.floor(Math.random() * 90) + 10}`,
+      type: 'hazard',
+      risk: 'medium'
+    };
+  };
+
+  for (let i = 0; i < normalized.length; i++) {
+    const key = keyFor(normalized[i]);
+    if (used.has(key)) {
+      normalized[i] = consumeFallback();
+    }
+    used.add(keyFor(normalized[i]));
+  }
+
   while (normalized.length < 3) {
     const idx = normalized.length;
     normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
+  }
+
+  const distinctTypes = new Set(normalized.map(node => node.type));
+  if (distinctTypes.size < 2 && normalized[2]) {
+    const alternate = fallback.find(node => node.type !== normalized[0].type) || { name: 'Signal Bloom', type: 'anomaly', risk: 'medium' };
+    normalized[2] = { ...alternate, id: normalized[2].id };
   }
 
   if (gameState.hull < 30 && !normalized.some(n => n.type === 'supply')) {

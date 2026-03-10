@@ -18,32 +18,35 @@
     }
 
     :root {
-      --bg: #000d1a;
-      --bg-panel: rgba(0, 16, 32, 0.85);
-      --bg-panel-solid: #001020;
+      --bg: #021426;
+      --bg-panel: rgba(3, 24, 44, 0.88);
+      --bg-panel-solid: #031a33;
       --primary: #00cfff;
-      --primary-dim: #006680;
+      --primary-dim: #3b8ea8;
       --accent: #00e5c0;
       --danger: #ff2244;
       --danger-dim: #801122;
       --warning: #ffaa00;
-      --text: #b0d8e8;
-      --text-dim: #4a7080;
-      --border: rgba(0, 207, 255, 0.3);
-      --glow: rgba(0, 207, 255, 0.15);
+      --text: #d5edf7;
+      --text-bright: #f0fbff;
+      --text-dim: #7ea5b5;
+      --border: rgba(0, 207, 255, 0.42);
+      --glow: rgba(0, 207, 255, 0.22);
       --font: 'Share Tech Mono', monospace;
+      --sys-font: 'Share Tech Mono', monospace;
       --panel-radius: 2px;
+      --event-log-height: clamp(150px, 24vh, 210px);
     }
 
     html, body {
       height: 100%;
       overflow: hidden;
-      background: radial-gradient(circle at center, #001224 0%, #00040a 100%);
+      background: radial-gradient(circle at 50% 42%, #07203d 0%, #01070f 78%);
       color: var(--text);
       font-family: var(--font);
       font-size: 14px;
       line-height: 1.4;
-      text-shadow: 0 0 3px rgba(176, 216, 232, 0.35);
+      text-shadow: 0 0 2px rgba(176, 216, 232, 0.25);
     }
 
     /* Selection styling */
@@ -184,9 +187,9 @@
 
     /* ---- Panels ---- */
     .panel {
-      background: rgba(0, 16, 32, 0.75);
-      border: 1px solid rgba(0, 207, 255, 0.4);
-      box-shadow: 0 0 20px rgba(0, 207, 255, 0.1), inset 0 0 15px rgba(0, 207, 255, 0.05);
+      background: var(--bg-panel);
+      border: 1px solid rgba(0, 207, 255, 0.5);
+      box-shadow: 0 0 20px rgba(0, 207, 255, 0.12), inset 0 0 15px rgba(0, 207, 255, 0.07);
       padding: 12px;
       position: relative;
       overflow: hidden;
@@ -426,27 +429,41 @@
     /* ---- Map Overlay ---- */
     #map-overlay {
       position: fixed;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background: rgba(0, 15, 25, 0.85);
-      backdrop-filter: blur(8px);
-      z-index: 1000;
+      inset: 0;
+      background: rgba(0, 10, 20, 0.78);
+      backdrop-filter: blur(5px) saturate(120%);
+      -webkit-backdrop-filter: blur(5px) saturate(120%);
+      z-index: 15000;
       display: flex;
       justify-content: center;
       align-items: center;
+      padding: clamp(12px, 2.2vh, 24px);
+      overflow: auto;
     }
-    #map-overlay.hidden {
-      display: none;
+    #map-overlay.hidden { display: none !important; }
+    #map-overlay:not(.hidden) { display: flex; }
+    body.map-overlay-open #game-screen {
+      filter: blur(1px) brightness(0.75);
+      pointer-events: none;
     }
     .map-card {
-      background: rgba(0, 25, 45, 0.95);
-      border: 1px solid rgba(0, 207, 255, 0.5);
-      box-shadow: 0 0 40px rgba(0, 207, 255, 0.2);
-      padding: 24px;
-      width: 800px;
-      max-width: 95vw;
-      max-height: 80vh;
+      background: rgba(2, 30, 55, 0.97);
+      border: 1px solid rgba(0, 207, 255, 0.58);
+      box-shadow: 0 0 48px rgba(0, 207, 255, 0.28);
+      padding: clamp(14px, 2vh, 24px);
+      width: min(980px, 100%);
+      max-width: 96vw;
+      max-height: min(88vh, 900px);
       display: flex;
       flex-direction: column;
+      position: relative;
+      margin: auto;
+      overflow: hidden;
+      animation: mapCardPop 0.2s ease-out;
+    }
+    @keyframes mapCardPop {
+      from { opacity: 0; transform: translateY(8px) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
     .map-header-row {
       display: flex;
@@ -479,27 +496,27 @@
       background: rgba(0, 207, 255, 0.2);
     }
     .map-content-row {
-      display: flex;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(290px, 1fr);
       flex: 1;
-      gap: 25px;
+      gap: 20px;
       min-height: 0;
-      overflow-y: auto;
+      overflow: hidden;
     }
     .map-zones-column {
-      flex: 1.5;
       display: flex;
       flex-direction: column;
       gap: 12px;
       overflow-y: auto;
-      padding-right: 10px;
+      padding-right: 6px;
     }
     .map-tasks-column {
-      flex: 1;
       display: flex;
       flex-direction: column;
       gap: 15px;
       border-left: 1px solid rgba(0, 207, 255, 0.2);
-      padding-left: 25px;
+      padding-left: 18px;
+      overflow-y: auto;
     }
     .map-zone-item {
       padding: 14px;
@@ -583,7 +600,7 @@
     }
     .map-task-btn {
       font-family: var(--font);
-      background: rgba(0, 207, 255, 0.05);
+      background: rgba(0, 207, 255, 0.08);
       border: 1px solid rgba(0, 207, 255, 0.3);
       color: var(--primary);
       padding: 12px;
@@ -622,7 +639,7 @@
     .map-select {
       font-family: var(--font);
       background: rgba(0, 15, 25, 0.8);
-      color: var(--text-bright);
+      color: var(--text);
       border: 1px solid rgba(0, 207, 255, 0.3);
       padding: 6px;
       font-size: 11px;
@@ -910,8 +927,8 @@
       inset: 0;
       padding: 10px;
       display: grid;
-      grid-template-columns: 320px minmax(0, 1fr);
-      grid-template-rows: 96px minmax(0, 1fr) 180px;
+      grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
+      grid-template-rows: clamp(88px, 11vh, 108px) minmax(0, 1fr) var(--event-log-height);
       gap: 10px;
       z-index: 10;
       height: 100vh;
@@ -1307,6 +1324,8 @@
       cursor: pointer;
       transition: all 0.2s ease;
       margin-left: 10px;
+      white-space: nowrap;
+      line-height: 1.1;
     }
     
     .map-open-btn:hover {
@@ -1738,9 +1757,9 @@
     #event-log-panel {
       grid-column: 1 / -1;
       grid-row: 3;
-      height: 180px;
-      min-height: 180px;
-      max-height: 180px;
+      height: var(--event-log-height);
+      min-height: var(--event-log-height);
+      max-height: var(--event-log-height);
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -2834,6 +2853,51 @@
       .crew-detail-role {
         text-align: left;
       }
+
+      #map-overlay {
+        padding: 10px;
+      }
+
+      .map-card {
+        width: 100%;
+        max-width: 100%;
+        max-height: 92vh;
+      }
+
+      .map-content-row {
+        grid-template-columns: 1fr;
+        gap: 12px;
+        overflow-y: auto;
+      }
+
+      .map-tasks-column {
+        border-left: none;
+        border-top: 1px solid rgba(0, 207, 255, 0.2);
+        padding-left: 0;
+        padding-top: 12px;
+      }
+    }
+
+    @media (max-width: 1220px) {
+      #game-screen {
+        grid-template-columns: minmax(250px, 290px) minmax(0, 1fr);
+      }
+
+      #status-panel {
+        gap: 10px;
+      }
+
+      .map-open-btn {
+        white-space: nowrap;
+      }
+    }
+
+    @media (max-height: 820px) {
+      #game-screen {
+        padding: 8px;
+        gap: 8px;
+        grid-template-rows: clamp(82px, 10vh, 100px) minmax(0, 1fr) clamp(130px, 21vh, 172px);
+      }
     }
 
     /* ---- Global CRT Scanlines & Vignette ---- */
@@ -2843,8 +2907,8 @@
       inset: 0;
       pointer-events: none;
       background: 
-        repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0, 0, 0, 0.15) 2px, rgba(0, 0, 0, 0.15) 4px),
-        radial-gradient(ellipse at center, transparent 30%, rgba(0, 0, 0, 0.75) 100%);
+        repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0, 0, 0, 0.08) 2px, rgba(0, 0, 0, 0.08) 4px),
+        radial-gradient(ellipse at center, transparent 40%, rgba(0, 0, 0, 0.55) 100%);
       z-index: 9999;
     }
 

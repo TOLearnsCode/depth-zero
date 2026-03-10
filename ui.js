@@ -636,6 +636,13 @@ const UI = (() => {
     if (els.mapCloseBtn) {
       els.mapCloseBtn.addEventListener('click', closeMapOverlay);
     }
+    if (els.mapOverlay) {
+      els.mapOverlay.addEventListener('click', (e) => {
+        if (e.target === els.mapOverlay) {
+          closeMapOverlay();
+        }
+      });
+    }
 
     // Map tasks
     if (els.mapTaskHeal) els.mapTaskHeal.addEventListener('click', handleMapHeal);
@@ -683,6 +690,16 @@ const UI = (() => {
         renderCrewOverlay();
         return;
       }
+    }
+
+    if (els.mapOverlay && !els.mapOverlay.classList.contains('hidden')) {
+      if (e.key === 'Escape' || e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        closeMapOverlay();
+      } else if (['1', '2', '3', '4', ' ', 'Enter'].includes(e.key)) {
+        e.preventDefault();
+      }
+      return;
     }
 
     const s = GameState.get();
@@ -1005,6 +1022,7 @@ const UI = (() => {
     stopShake();
     stopAdaptiveAudio();
     clearBlackboxTypewriter();
+    forceCloseMapOverlay();
     closeCrewOverlay();
     clearDowntimeTimers();
     els.titleScreen.classList.remove('hidden');
@@ -1172,6 +1190,19 @@ const UI = (() => {
         els.secretNarrative.innerHTML = generated.narrative.map(line =>
           line === '' ? '<br>' : `<div class="secret-line">${line}</div>`
         ).join('');
+      }
+      if (Array.isArray(generated.choices) && generated.choices.length > 0 && els.secretChoices) {
+        const buttons = Array.from(els.secretChoices.querySelectorAll('button.action-btn'));
+        buttons.forEach((btn, idx) => {
+          const generatedChoice = generated.choices[idx];
+          if (!generatedChoice) return;
+          if (generatedChoice.label && typeof generatedChoice.label === 'string') {
+            btn.textContent = generatedChoice.label;
+          }
+          if (generatedChoice.hint && typeof generatedChoice.hint === 'string') {
+            btn.title = generatedChoice.hint;
+          }
+        });
       }
     } catch {
       // Keep local scenario text when AI is unavailable.
@@ -1387,6 +1418,7 @@ const UI = (() => {
   }
 
   function showGameScreen() {
+    forceCloseMapOverlay();
     els.titleScreen.classList.add('hidden');
     els.gameScreen.classList.remove('hidden');
     els.gameOverScreen.classList.add('hidden');
@@ -1403,6 +1435,7 @@ const UI = (() => {
     stopShake();
     stopAdaptiveAudio();
     clearBlackboxTypewriter();
+    forceCloseMapOverlay();
     closeCrewOverlay();
     clearDowntimeTimers();
     stopTimer();
@@ -2130,6 +2163,7 @@ const UI = (() => {
     downtimeDialogueToken++;
     storyScenarioToken++;
     clearBlackboxTypewriter();
+    forceCloseMapOverlay();
     crewOverlayRole = 'engineer';
     crewOverlayDialogue = '';
     clearDowntimeTimers();
@@ -2198,9 +2232,29 @@ const UI = (() => {
     };
 
     const normalized = raw.map((node, idx) => normalizeNode(node, idx)).filter(Boolean).slice(0, 3);
+    const keyFor = (node) => `${String(node.id)}|${String(node.name).toLowerCase()}|${String(node.type)}`;
+    const used = new Set();
+
+    for (let i = 0; i < normalized.length; i++) {
+      const key = keyFor(normalized[i]);
+      if (used.has(key)) {
+        const replacement = fallback.find(candidate => !used.has(keyFor(candidate)));
+        normalized[i] = replacement
+          ? { ...replacement, id: normalized[i].id || `node_${i + 1}` }
+          : { id: `node_${i + 1}`, name: `Route ${i + 1}`, type: 'hazard', risk: 'medium' };
+      }
+      used.add(keyFor(normalized[i]));
+    }
+
     while (normalized.length < 3) {
       const idx = normalized.length;
       normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
+    }
+
+    const distinctTypes = new Set(normalized.map(node => node.type));
+    if (distinctTypes.size < 2 && normalized[2]) {
+      const alt = fallback.find(node => node.type !== normalized[0].type) || { name: 'Signal Bloom', type: 'anomaly', risk: 'medium' };
+      normalized[2] = { ...alt, id: normalized[2].id };
     }
     return normalized;
   }
@@ -2377,16 +2431,25 @@ const UI = (() => {
       !crisis.stageBoss &&
       !crisis.scheduled
     ) {
-      const directed = CrisisEngine.buildDirectedCrisis(
-        bufferedDirectedPayload,
-        crisisQueue.slice(0, s.crisisIndex)
-      );
-      if (directed) {
-        crisis = directed;
-        crisisQueue[s.crisisIndex] = directed;
-        GameState.addLogEntry('AI DIRECTOR: Incoming crisis profile adjusted from route telemetry.', 'system');
+      const prevType = crisisQueue[s.crisisIndex - 1] && crisisQueue[s.crisisIndex - 1].type
+        ? crisisQueue[s.crisisIndex - 1].type.id
+        : null;
+      const isRepeat = prevType && String(bufferedDirectedPayload.typeId) === String(prevType);
+      if (isRepeat) {
+        GameState.addLogEntry('AI DIRECTOR: diversity guard skipped repeated crisis profile.', 'system');
+        bufferedDirectedPayload = null;
+      } else {
+        const directed = CrisisEngine.buildDirectedCrisis(
+          bufferedDirectedPayload,
+          crisisQueue.slice(0, s.crisisIndex)
+        );
+        if (directed) {
+          crisis = directed;
+          crisisQueue[s.crisisIndex] = directed;
+          GameState.addLogEntry('AI DIRECTOR: Incoming crisis profile adjusted from route telemetry.', 'system');
+        }
+        bufferedDirectedPayload = null;
       }
-      bufferedDirectedPayload = null;
     }
 
     const reinforcedGlassTrigger = crisis.reinforcedGlassAutoRepair || (
@@ -4715,8 +4778,21 @@ const UI = (() => {
 
   // ---- Station Map ----
 
+  function setMapOverlayVisible(visible) {
+    if (!els.mapOverlay) return;
+    els.mapOverlay.classList.toggle('hidden', !visible);
+    document.body.classList.toggle('map-overlay-open', !!visible);
+  }
+
+  function forceCloseMapOverlay() {
+    setMapOverlayVisible(false);
+  }
+
   function openMapOverlay() {
-    els.mapOverlay.classList.remove('hidden');
+    const s = GameState.get();
+    if (!s.runActive || s.gameOver || els.gameScreen.classList.contains('hidden')) return;
+    if (els.secretScreen && !els.secretScreen.classList.contains('hidden')) return;
+    setMapOverlayVisible(true);
     renderMapOverlay();
   }
 
@@ -4726,7 +4802,7 @@ const UI = (() => {
       renderEventLog();
       return;
     }
-    els.mapOverlay.classList.add('hidden');
+    setMapOverlayVisible(false);
   }
 
   async function handleMapNodeSelect(nodeId) {

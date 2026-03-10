@@ -2562,7 +2562,89 @@ const CrisisEngine = (() => {
       key: (idx + 1).toString()
     }));
     applyExecutionGates(type, mapped);
+    applyActionBalancePressure(type, mapped, s);
     return mapped;
+  }
+
+  function estimateSupplyBurden(supplyCost) {
+    if (!supplyCost || !supplyCost.type) return 0;
+    const amount = supplyCost.amount === 'all'
+      ? 3
+      : Math.max(1, Number(supplyCost.amount || 1));
+    const typeWeight = supplyCost.type === 'repairKit'
+      ? 8
+      : (supplyCost.type === 'medPack' ? 7 : (supplyCost.type === 'oxygenCanister' ? 6 : 5));
+    return typeWeight * amount;
+  }
+
+  function estimateActionBurden(action) {
+    if (!action) return 999;
+    let score = 0;
+    score += (Number(action.hullCost || 0) * 1.8);
+    score += (Number(action.powerCost || 0) * 1.0);
+    score += (Number(action.oxygenCost || 0) * 1.2);
+    score += (Number(action.injuryChance || 0) * 0.35);
+    score += estimateSupplyBurden(action.supplyCost);
+    if (action.gamble) score += 6;
+    if (action.delayedEcho) score += 4;
+    if (action.executionGate && action.executionGate.mode === 'hold') score += 2;
+    if (action.executionGate && action.executionGate.mode !== 'tap') score += 1;
+
+    const nudge = action.trackNudge || {};
+    if (Number(nudge.trust || 0) < 0) score += Math.abs(Number(nudge.trust)) * 7;
+    if (Number(nudge.drill || 0) < 0) score += Math.abs(Number(nudge.drill)) * 3;
+    if (Number(nudge.signal || 0) < 0) score += Math.abs(Number(nudge.signal)) * 3;
+    if (Number(nudge.trust || 0) > 0) score -= Number(nudge.trust) * 2.5;
+    return score;
+  }
+
+  function appendSublabelNote(action, note) {
+    const current = String(action.sublabel || '').trim();
+    if (!current) {
+      action.sublabel = note;
+      return;
+    }
+    if (current.includes(note)) return;
+    action.sublabel = `${current} • ${note}`;
+  }
+
+  function applyActionBalancePressure(type, actions, s) {
+    if (!type || !Array.isArray(actions) || actions.length < 3) return;
+    if (!s || Number(s.stage || 1) < 2) return;
+
+    const candidates = actions.filter(action => action && action.available && !action.locked);
+    if (candidates.length < 3) return;
+
+    const ranked = candidates
+      .map(action => ({ action, burden: estimateActionBurden(action) }))
+      .sort((a, b) => a.burden - b.burden);
+
+    const best = ranked[0];
+    const second = ranked[1];
+    if (!best || !second) return;
+    if (best.burden + 8 > second.burden) return;
+    if (best.action.balanceAdjusted) return;
+
+    const action = best.action;
+    if (!action.gamble && !action.delayedEcho && !action.supplyCost) {
+      action.delayedEcho = {
+        label: 'Operational Debt',
+        chip: 'ECHO: SYSTEM STRAIN',
+        log: 'Fast-path stabilization masked latent system strain.',
+        minCrises: 2,
+        maxCrises: 3,
+        effects: { power: -4 }
+      };
+      appendSublabelNote(action, 'Fast path seeds latent strain');
+    } else if ((action.powerCost || 0) <= 10) {
+      action.powerCost = Number(action.powerCost || 0) + 2;
+      appendSublabelNote(action, '+2 power draw');
+    } else {
+      action.injuryChance = Number(action.injuryChance || 0) + 4;
+      appendSublabelNote(action, 'Higher execution risk');
+    }
+
+    action.balanceAdjusted = true;
   }
 
   function isHighRiskPhysicalAction(typeId, action) {
@@ -3628,10 +3710,41 @@ const CrisisEngine = (() => {
     const input = Array.isArray(nodes) ? nodes : [];
     const normalized = input.map((node, idx) => makeDirectorNode(node, idx)).filter(Boolean).slice(0, 3);
     const fallback = getFallbackMapNodes(stage, hull);
+
+    const markKey = (node) => `${String(node.id)}|${String(node.name).toLowerCase()}|${String(node.type)}`;
+    const used = new Set();
+    const consumeFallback = () => {
+      for (const candidate of fallback) {
+        const key = markKey(candidate);
+        if (!used.has(key)) return { ...candidate };
+      }
+      return {
+        id: `node_${Math.floor(Math.random() * 9000) + 1000}`,
+        name: `Route ${Math.floor(Math.random() * 90) + 10}`,
+        type: 'hazard',
+        risk: 'medium'
+      };
+    };
+
+    for (let i = 0; i < normalized.length; i++) {
+      const key = markKey(normalized[i]);
+      if (used.has(key)) {
+        normalized[i] = consumeFallback();
+      }
+      used.add(markKey(normalized[i]));
+    }
+
     while (normalized.length < 3) {
       const idx = normalized.length;
       normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
     }
+
+    const distinctTypes = new Set(normalized.map(node => node.type));
+    if (distinctTypes.size < 2 && normalized[2]) {
+      const replacement = fallback.find(node => node.type !== normalized[0].type) || { name: 'Signal Bloom', type: 'anomaly', risk: 'medium' };
+      normalized[2] = { ...replacement, id: normalized[2].id };
+    }
+
     if (hull < 30 && !normalized.some(node => node.type === 'supply')) {
       normalized[2] = { ...fallback.find(node => node.type === 'supply') || fallback[2], id: normalized[2].id };
     }
