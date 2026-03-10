@@ -1,10 +1,15 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 const MODEL_NAME = 'gemini-1.5-flash';
-const REQUEST_TYPES = new Set(['CRISIS', 'MAP', 'DEATH_LOG']);
+const REQUEST_TYPES = new Set(['CRISIS', 'MAP', 'DEATH_LOG', 'DIALOGUE', 'SCENARIO']);
 const SEVERITIES = ['Minor', 'Serious', 'Critical', 'Cascading'];
 const MAP_NODE_TYPES = ['hazard', 'supply', 'anomaly', 'boss'];
 const MAP_RISKS = ['low', 'medium', 'high'];
+const DIALOGUE_KINDS = ['downtime', 'crisis', 'crew', 'ambient', 'story'];
+const MODEL_TIMEOUT_MS = 9000;
+const MAX_HANDLER_MS = 12000;
+const MAX_EVENT_LOG = 40;
+const MAX_HISTORY = 30;
 const CRISIS_TYPE_IDS = [
   'navigation_failure',
   'comms_blackout',
@@ -45,6 +50,10 @@ function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
 }
 
+function capText(value, max = 160) {
+  return String(value || '').trim().replace(/\s+/g, ' ').slice(0, max);
+}
+
 function normalizeGameState(input = {}) {
   const tracksIn = input.tracks || {};
   return {
@@ -58,12 +67,75 @@ function normalizeGameState(input = {}) {
       signal: clamp(Number(tracksIn.signal ?? 5), 0, 10)
     },
     deadCrew: Array.isArray(input.deadCrew)
-      ? input.deadCrew.map(v => String(v)).slice(0, 8)
+      ? input.deadCrew.map(v => capText(v, 24)).filter(Boolean).slice(0, 8)
       : [],
     history: Array.isArray(input.history)
-      ? input.history.map(v => String(v)).slice(0, 30)
+      ? input.history.map(v => capText(v, 200)).filter(Boolean).slice(0, MAX_HISTORY)
       : []
   };
+}
+
+function sanitizeNode(node) {
+  if (!node || typeof node !== 'object') return null;
+  const type = MAP_NODE_TYPES.includes(String(node.type || '').toLowerCase())
+    ? String(node.type).toLowerCase()
+    : 'hazard';
+  const risk = MAP_RISKS.includes(String(node.risk || '').toLowerCase())
+    ? String(node.risk).toLowerCase()
+    : 'medium';
+  return {
+    id: capText(node.id || 'node', 24),
+    name: capText(node.name || 'Unknown Route', 60),
+    type,
+    risk
+  };
+}
+
+function sanitizeDialogueInput(dialogue) {
+  if (!dialogue || typeof dialogue !== 'object') {
+    return { kind: 'downtime', role: null, topic: '', maxLines: 2 };
+  }
+  const kind = DIALOGUE_KINDS.includes(String(dialogue.kind || '').toLowerCase())
+    ? String(dialogue.kind).toLowerCase()
+    : 'downtime';
+  const roleRaw = String(dialogue.role || '').toLowerCase();
+  const role = ['engineer', 'medic', 'security', 'systems'].includes(roleRaw) ? roleRaw : null;
+  return {
+    kind,
+    role,
+    topic: capText(dialogue.topic || '', 140),
+    maxLines: clamp(Number(dialogue.maxLines || 2), 1, 2)
+  };
+}
+
+function sanitizeScenarioInput(scenario) {
+  if (!scenario || typeof scenario !== 'object') {
+    return {
+      id: 'scenario',
+      name: 'Operational Directive',
+      narrative: [],
+      choices: []
+    };
+  }
+  const choices = Array.isArray(scenario.choices)
+    ? scenario.choices.slice(0, 4).map(choice => ({
+      label: capText(choice && choice.label ? choice.label : 'Directive', 60)
+    }))
+    : [];
+  return {
+    id: capText(scenario.id || 'scenario', 40),
+    name: capText(scenario.name || 'Operational Directive', 80),
+    narrative: Array.isArray(scenario.narrative)
+      ? scenario.narrative.map(line => capText(line, 180)).filter(Boolean).slice(0, 4)
+      : [],
+    choices
+  };
+}
+
+function sanitizeEventLog(eventLog) {
+  return Array.isArray(eventLog)
+    ? eventLog.map(v => capText(v, 220)).filter(Boolean).slice(0, MAX_EVENT_LOG)
+    : [];
 }
 
 function extractJsonBlock(rawText) {
@@ -72,13 +144,12 @@ function extractJsonBlock(rawText) {
   try {
     return JSON.parse(trimmed);
   } catch {
-    // try fenced block first
     const fence = trimmed.match(/```json\s*([\s\S]*?)```/i);
     if (fence && fence[1]) {
       try {
         return JSON.parse(fence[1].trim());
       } catch {
-        // continue to object/array extraction
+        // continue
       }
     }
 
@@ -124,8 +195,8 @@ function normalizeNode(node, idx) {
     : 'medium';
 
   return {
-    id: String(node.id || `node_${idx + 1}`),
-    name: String(node.name || `Sector ${idx + 1}`),
+    id: capText(node.id || `node_${idx + 1}`, 24),
+    name: capText(node.name || `Sector ${idx + 1}`, 60),
     type,
     risk
   };
@@ -187,9 +258,9 @@ function normalizeMapResponse(raw, gameState) {
     normalized.push({ ...fallback[idx], id: `node_${idx + 1}` });
   }
 
-  // Bias enforcement
   if (gameState.hull < 30 && !normalized.some(n => n.type === 'supply')) {
-    normalized[2] = { ...pickOne(fallbackMapNodes({ ...gameState, hull: 10 }).filter(n => n.type === 'supply')), id: normalized[2].id };
+    const supplyFallback = fallbackMapNodes({ ...gameState, hull: 10 }).filter(n => n.type === 'supply');
+    normalized[2] = { ...pickOne(supplyFallback), id: normalized[2].id };
   }
   if (gameState.stage > 3 && !normalized.some(n => n.type === 'boss') && Math.random() < 0.45) {
     normalized[1] = { id: normalized[1].id, name: 'The Leviathan', type: 'boss', risk: 'high' };
@@ -239,11 +310,87 @@ function normalizeCrisisPayload(raw, gameState, node) {
   const severity = SEVERITIES.includes(String(raw.severity))
     ? String(raw.severity)
     : fallback.severity;
-  const opener = String(raw.opener || '').trim() || fallback.opener;
-  const success = String(raw.success || '').trim() || fallback.success;
-  const failure = String(raw.failure || '').trim() || fallback.failure;
-  const riskProfile = String(raw.riskProfile || '').trim() || fallback.riskProfile;
+  const opener = capText(raw.opener || fallback.opener, 220) || fallback.opener;
+  const success = capText(raw.success || fallback.success, 220) || fallback.success;
+  const failure = capText(raw.failure || fallback.failure, 220) || fallback.failure;
+  const riskProfile = capText(raw.riskProfile || fallback.riskProfile, 40) || fallback.riskProfile;
   return { typeId, severity, opener, success, failure, riskProfile };
+}
+
+function fallbackDialogue(gameState, dialogue) {
+  const kind = dialogue.kind || 'downtime';
+  if (kind === 'story') {
+    return { lines: ['KIMURA: "Directive window is open. Whatever you choose will echo forward."'] };
+  }
+  if (kind === 'crisis') {
+    return { lines: ['VASQUEZ: "No hesitation. Pick and commit."'] };
+  }
+  if (gameState.tracks.trust <= 3) {
+    return { lines: ['OKAFOR: "They still follow orders, but they are asking who command is protecting."'] };
+  }
+  if (gameState.tracks.signal >= 7) {
+    return { lines: ['KIMURA: "Signal drift matched our station clock again. That pattern is not natural."'] };
+  }
+  return { lines: ['Crew channel: standby checks complete. Morale fragile, response-ready.'] };
+}
+
+function normalizeDialogueResponse(raw, gameState, dialogue) {
+  const fallback = fallbackDialogue(gameState, dialogue);
+  const input = raw && typeof raw === 'object' ? raw : {};
+  const lines = Array.isArray(input.lines) ? input.lines : [];
+  const normalized = lines
+    .map(line => capText(line, 180))
+    .filter(Boolean)
+    .slice(0, clamp(Number(dialogue.maxLines || 2), 1, 2));
+  if (normalized.length > 0) {
+    return { lines: normalized };
+  }
+  return fallback;
+}
+
+function fallbackScenarioSkin(scenarioInput) {
+  const title = capText(scenarioInput.name || 'Operational Directive', 80);
+  const narrative = (Array.isArray(scenarioInput.narrative) ? scenarioInput.narrative : [])
+    .map(line => capText(line, 180))
+    .filter(Boolean)
+    .slice(0, 3);
+  const choices = (Array.isArray(scenarioInput.choices) ? scenarioInput.choices : [])
+    .slice(0, 4)
+    .map(choice => ({
+      label: capText(choice.label || 'Directive', 60),
+      hint: ''
+    }));
+  return {
+    title,
+    narrative: narrative.length > 0 ? narrative : ['Command doctrine review is active.'],
+    choices
+  };
+}
+
+function normalizeScenarioResponse(raw, scenarioInput) {
+  const fallback = fallbackScenarioSkin(scenarioInput);
+  if (!raw || typeof raw !== 'object') return fallback;
+
+  const title = capText(raw.title || fallback.title, 80) || fallback.title;
+  const narrative = (Array.isArray(raw.narrative) ? raw.narrative : fallback.narrative)
+    .map(line => capText(line, 180))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const rawChoices = Array.isArray(raw.choices) ? raw.choices : fallback.choices;
+  const choices = rawChoices.slice(0, Math.max(1, fallback.choices.length || 3)).map((choice, idx) => {
+    const fallbackChoice = fallback.choices[idx] || { label: `Directive ${idx + 1}`, hint: '' };
+    return {
+      label: capText(choice && choice.label ? choice.label : fallbackChoice.label, 60) || fallbackChoice.label,
+      hint: capText(choice && choice.hint ? choice.hint : fallbackChoice.hint, 140)
+    };
+  });
+
+  return {
+    title,
+    narrative: narrative.length > 0 ? narrative : fallback.narrative,
+    choices
+  };
 }
 
 function ensureThreeSentences(text, fallbackText) {
@@ -288,49 +435,82 @@ function fallbackDeathReport(gameState, eventLog = []) {
   return `${deathCause.charAt(0).toUpperCase()}${deathCause.slice(1)}. ${crewLine} ${historyLine}`;
 }
 
-async function runModelForMode(model, type, gameState, node, eventLog) {
+async function runModelForMode(model, type, gameState, node, eventLog, dialogue, scenarioInput) {
   if (type === 'MAP') {
     const prompt = [
-      'Return JSON only.',
-      'Generate exactly 3 navigation nodes for a roguelike station command game.',
+      'You are the DEPTH ZERO AI Director. Return strict JSON only.',
       'Schema: [{"id":"node_1","name":"...","type":"hazard|supply|anomaly|boss","risk":"low|medium|high"}].',
+      'Exactly 3 nodes. No markdown. No extra keys.',
       `Rules: hull=${gameState.hull}, stage=${gameState.stage}.`,
       'If hull < 30, include at least one supply node.',
-      'If stage > 3, boss node is allowed.',
+      'If stage > 3, boss node is allowed but not required.',
       `Context: ${JSON.stringify(gameState)}`
     ].join('\n');
-    const resp = await withTimeout(model.generateContent(prompt), 9000);
+    const resp = await withTimeout(model.generateContent(prompt), MODEL_TIMEOUT_MS);
     return extractJsonBlock(resp.response.text());
   }
 
   if (type === 'CRISIS') {
     const prompt = [
-      'Return JSON only.',
-      'Create a crisis payload for an AI director.',
-      'Schema: {"typeId":"existing_id","severity":"Minor|Serious|Critical|Cascading","opener":"...","success":"...","failure":"...","riskProfile":"..."}',
+      'You are the DEPTH ZERO AI Director. Return strict JSON only.',
+      'Schema: {"typeId":"existing_id","severity":"Minor|Serious|Critical|Cascading","opener":"...","success":"...","failure":"...","riskProfile":"high_risk_high_reward|desperate_bargain|balanced"}',
       `Allowed typeId list: ${CRISIS_TYPE_IDS.join(', ')}`,
+      'No markdown. No extra keys.',
+      'Text style rules: tense, short, operational; each line <= 180 chars.',
       `Context: ${JSON.stringify(gameState)}`,
       `Node context: ${JSON.stringify(node || {})}`,
-      'If resources are high, favor high risk/high reward.',
+      'If resources are high, favor high risk/high reward scenarios.',
       'If resources are critical, favor desperate bargain scenarios.'
     ].join('\n');
-    const resp = await withTimeout(model.generateContent(prompt), 9000);
+    const resp = await withTimeout(model.generateContent(prompt), MODEL_TIMEOUT_MS);
+    return extractJsonBlock(resp.response.text());
+  }
+
+  if (type === 'DIALOGUE') {
+    const prompt = [
+      'You are writing DEPTH ZERO crew chatter. Return strict JSON only.',
+      'Schema: {"lines":["...","..."]}',
+      `Generate exactly ${dialogue.maxLines} line(s). No markdown. No extra keys.`,
+      'Tone: terse, tense, sci-fi operations log.',
+      'Line constraints: each line <= 160 chars, no profanity.',
+      `Dialogue context: ${JSON.stringify(dialogue)}`,
+      `Game context: ${JSON.stringify(gameState)}`
+    ].join('\n');
+    const resp = await withTimeout(model.generateContent(prompt), MODEL_TIMEOUT_MS);
+    return extractJsonBlock(resp.response.text());
+  }
+
+  if (type === 'SCENARIO') {
+    const targetChoices = Math.max(1, (scenarioInput.choices || []).length || 3);
+    const prompt = [
+      'You are writing DEPTH ZERO story-scenario copy. Return strict JSON only.',
+      `Schema: {"title":"...","narrative":["...","..."],"choices":[{"label":"...","hint":"..."}]}`,
+      `Rules: 1 title, 1-3 narrative lines, exactly ${targetChoices} choices.`,
+      'No markdown. No extra keys.',
+      'Keep choices mechanically neutral (flavor only): do not change game effects.',
+      'Each line <= 160 chars.',
+      `Scenario seed: ${JSON.stringify(scenarioInput)}`,
+      `Game context: ${JSON.stringify(gameState)}`
+    ].join('\n');
+    const resp = await withTimeout(model.generateContent(prompt), MODEL_TIMEOUT_MS);
     return extractJsonBlock(resp.response.text());
   }
 
   const prompt = [
-    'Return JSON only.',
-    'Create a coroner report with exactly three sentences.',
+    'You are the DEPTH ZERO coroner system. Return strict JSON only.',
     'Schema: {"report":"Sentence one. Sentence two. Sentence three."}',
+    'Report must be exactly 3 sentences. No markdown. No extra keys.',
     `Context: ${JSON.stringify(gameState)}`,
     `Event log sample: ${JSON.stringify((eventLog || []).slice(0, 20))}`
   ].join('\n');
-  const resp = await withTimeout(model.generateContent(prompt), 9000);
+  const resp = await withTimeout(model.generateContent(prompt), MODEL_TIMEOUT_MS);
   return extractJsonBlock(resp.response.text());
 }
 
 export default async function handler(req, res) {
+  const requestStart = Date.now();
   if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
     return safeJson(res, 405, { error: 'Method not allowed. Use POST.' });
   }
 
@@ -341,14 +521,18 @@ export default async function handler(req, res) {
 
   const type = String(body.type || '').toUpperCase();
   if (!REQUEST_TYPES.has(type)) {
-    return safeJson(res, 400, { error: 'Invalid type. Expected CRISIS, MAP, or DEATH_LOG.' });
+    return safeJson(res, 400, { error: 'Invalid type. Expected CRISIS, MAP, DEATH_LOG, DIALOGUE, or SCENARIO.' });
   }
 
-  const gameState = normalizeGameState(body.gameState || {});
-  const node = body.node && typeof body.node === 'object' ? body.node : null;
-  const eventLog = Array.isArray(body.eventLog)
-    ? body.eventLog.map(v => String(v)).slice(0, 40)
-    : [];
+  if (!body.gameState || typeof body.gameState !== 'object') {
+    return safeJson(res, 400, { error: 'gameState object is required.' });
+  }
+
+  const gameState = normalizeGameState(body.gameState);
+  const node = sanitizeNode(body.node);
+  const dialogue = sanitizeDialogueInput(body.dialogue);
+  const scenarioInput = sanitizeScenarioInput(body.scenario);
+  const eventLog = sanitizeEventLog(body.eventLog);
 
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey) {
@@ -359,13 +543,22 @@ export default async function handler(req, res) {
   const model = client.getGenerativeModel({ model: MODEL_NAME });
 
   try {
-    const raw = await runModelForMode(model, type, gameState, node, eventLog);
+    const raw = await runModelForMode(model, type, gameState, node, eventLog, dialogue, scenarioInput);
+    if (Date.now() - requestStart > MAX_HANDLER_MS) {
+      throw new Error('DIRECTOR_HANDLER_TIMEOUT');
+    }
 
     if (type === 'MAP') {
       return safeJson(res, 200, normalizeMapResponse(raw, gameState));
     }
     if (type === 'CRISIS') {
       return safeJson(res, 200, normalizeCrisisPayload(raw, gameState, node));
+    }
+    if (type === 'DIALOGUE') {
+      return safeJson(res, 200, normalizeDialogueResponse(raw, gameState, dialogue));
+    }
+    if (type === 'SCENARIO') {
+      return safeJson(res, 200, normalizeScenarioResponse(raw, scenarioInput));
     }
 
     const fallback = fallbackDeathReport(gameState, eventLog);
@@ -378,7 +571,13 @@ export default async function handler(req, res) {
       return safeJson(res, 200, normalizeMapResponse(null, gameState));
     }
     if (type === 'CRISIS') {
-      return safeJson(res, 200, fallbackDirectedCrisis(gameState, node));
+      return safeJson(res, 200, { ...fallbackDirectedCrisis(gameState, node), fallback: true, message });
+    }
+    if (type === 'DIALOGUE') {
+      return safeJson(res, 200, { ...fallbackDialogue(gameState, dialogue), fallback: true, message });
+    }
+    if (type === 'SCENARIO') {
+      return safeJson(res, 200, { ...fallbackScenarioSkin(scenarioInput), fallback: true, message });
     }
     return safeJson(res, 200, {
       report: ensureThreeSentences('', fallbackDeathReport(gameState, eventLog)),

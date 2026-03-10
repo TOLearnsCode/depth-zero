@@ -3707,6 +3707,76 @@ const CrisisEngine = (() => {
     return crisis;
   }
 
+  function buildFallbackDialogueLines(dialogue = {}) {
+    const kind = dialogue && typeof dialogue.kind === 'string' ? dialogue.kind.toLowerCase() : 'downtime';
+    const role = dialogue && typeof dialogue.role === 'string' ? dialogue.role.toLowerCase() : '';
+    const roleName = role && GameState.CREW_ROLES[role] ? GameState.CREW_ROLES[role].fullName : null;
+
+    if (kind === 'story') {
+      return ['KIMURA: "Directive window is open. Every choice writes forward."'];
+    }
+    if (kind === 'crisis') {
+      return ['VASQUEZ: "No delay. Pick and commit."'];
+    }
+    if (roleName) {
+      return [`${roleName.toUpperCase()}: "Standing by for command review."`];
+    }
+    return ['Crew channel active: morale check complete, all departments on standby.'];
+  }
+
+  function normalizeDialogueLines(lines, fallbackLines = []) {
+    const candidate = Array.isArray(lines) ? lines : [];
+    const normalized = candidate
+      .map(line => String(line || '').trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .map(line => line.slice(0, 180));
+    if (normalized.length > 0) return normalized;
+    return fallbackLines.length > 0 ? fallbackLines : ['Crew channel active.'];
+  }
+
+  function buildFallbackScenarioSkin(scenario = {}) {
+    const title = String(scenario.name || scenario.title || 'Operational Directive');
+    const narrativeRaw = Array.isArray(scenario.narrative) ? scenario.narrative : [];
+    const narrative = narrativeRaw
+      .map(line => String(line || '').trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    const choicesRaw = Array.isArray(scenario.choices) ? scenario.choices : [];
+    const choices = choicesRaw.slice(0, 4).map(choice => ({
+      label: String((choice && choice.label) || 'Acknowledge').slice(0, 60),
+      hint: ''
+    }));
+    return {
+      title: title.slice(0, 80),
+      narrative: narrative.length > 0 ? narrative : ['Command doctrine review window is open.'],
+      choices
+    };
+  }
+
+  function normalizeScenarioSkin(payload, fallback) {
+    const source = payload && typeof payload === 'object' ? payload : {};
+    const title = String(source.title || fallback.title || 'Operational Directive').trim().slice(0, 80);
+    const narrative = (Array.isArray(source.narrative) ? source.narrative : fallback.narrative || [])
+      .map(line => String(line || '').trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map(line => line.slice(0, 180));
+    const rawChoices = Array.isArray(source.choices) ? source.choices : (fallback.choices || []);
+    const choices = rawChoices.slice(0, 4).map((choice, idx) => {
+      const fallbackChoice = fallback.choices && fallback.choices[idx] ? fallback.choices[idx] : { label: `Choice ${idx + 1}`, hint: '' };
+      return {
+        label: String((choice && choice.label) || fallbackChoice.label || `Choice ${idx + 1}`).trim().slice(0, 60),
+        hint: String((choice && choice.hint) || fallbackChoice.hint || '').trim().slice(0, 140)
+      };
+    });
+    return {
+      title: title || fallback.title,
+      narrative: narrative.length > 0 ? narrative : fallback.narrative,
+      choices
+    };
+  }
+
   class Director {
     constructor(options = {}) {
       this.endpoint = options.endpoint || '/api/director';
@@ -3761,6 +3831,20 @@ const CrisisEngine = (() => {
         throw new Error('DIRECTOR_INVALID_DEATH_REPORT');
       }
       return { report: response.report.trim() };
+    }
+
+    async getConversation(gameState, dialogue = {}) {
+      const fallbackLines = buildFallbackDialogueLines(dialogue);
+      const response = await this.request('DIALOGUE', { gameState, dialogue });
+      return {
+        lines: normalizeDialogueLines(response && response.lines, fallbackLines)
+      };
+    }
+
+    async generateScenario(gameState, scenario = {}) {
+      const fallback = buildFallbackScenarioSkin(scenario);
+      const response = await this.request('SCENARIO', { gameState, scenario });
+      return normalizeScenarioSkin(response, fallback);
     }
   }
 

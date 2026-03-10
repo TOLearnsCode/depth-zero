@@ -48,6 +48,9 @@ const UI = (() => {
   let directorStageToken = 0;
   let deathReportToken = 0;
   let blackboxTypeTimer = null;
+  let logTypingTimeout = null;
+  let downtimeDialogueToken = 0;
+  let storyScenarioToken = 0;
   let audioNodes = {
     master: null,
     humOsc: [],
@@ -1118,6 +1121,63 @@ const UI = (() => {
     };
   }
 
+  function getDirectorDialoguePayload(kind = 'downtime', role = null, topic = '') {
+    return {
+      kind: String(kind || 'downtime').toLowerCase(),
+      role: role ? String(role).toLowerCase() : null,
+      topic: topic ? String(topic).slice(0, 120) : '',
+      maxLines: 2
+    };
+  }
+
+  async function maybeEmitAIDialogueLine(kind = 'downtime', role = null, topic = '', token = downtimeDialogueToken) {
+    const s = GameState.get();
+    if (!s.runActive || s.gameOver) return;
+    try {
+      const response = await director.getConversation(
+        getDirectorStateSnapshot(),
+        getDirectorDialoguePayload(kind, role, topic)
+      );
+      if (!downtimeActive || token !== downtimeDialogueToken) return;
+      const lines = response && Array.isArray(response.lines) ? response.lines : [];
+      if (lines.length === 0) return;
+      const line = String(lines[0] || '').trim();
+      if (!line) return;
+      GameState.addLogEntry(line, 'crew');
+      renderEventLog();
+    } catch {
+      // Silent fallback to local scripted chatter.
+    }
+  }
+
+  async function maybeHydrateStoryScenarioFromDirector(scenario, token) {
+    if (!scenario) return;
+    try {
+      const generated = await director.generateScenario(getDirectorStateSnapshot(), {
+        id: scenario.id,
+        name: scenario.name,
+        narrative: Array.isArray(scenario.narrative) ? scenario.narrative : [],
+        choices: Array.isArray(scenario.choices)
+          ? scenario.choices.map(choice => ({ label: choice.label }))
+          : []
+      });
+      if (token !== storyScenarioToken) return;
+      if (!els.secretScreen || els.secretScreen.classList.contains('hidden')) return;
+      if (!generated || typeof generated !== 'object') return;
+
+      if (generated.title && typeof generated.title === 'string') {
+        els.secretTitle.textContent = generated.title;
+      }
+      if (Array.isArray(generated.narrative) && generated.narrative.length > 0) {
+        els.secretNarrative.innerHTML = generated.narrative.map(line =>
+          line === '' ? '<br>' : `<div class="secret-line">${line}</div>`
+        ).join('');
+      }
+    } catch {
+      // Keep local scenario text when AI is unavailable.
+    }
+  }
+
   function buildFallbackCoronerReport(s) {
     const cause = s.oxygen <= 0
       ? 'Subject expired from oxygen depletion after command failed to stabilize life support.'
@@ -1740,6 +1800,7 @@ const UI = (() => {
     const scenario = CrisisEngine.getSecretScenario(scenarioId);
     if (!scenario) return;
     closeCrewOverlay();
+    storyScenarioToken++;
 
     els.secretTitle.textContent = scenario.name;
     els.secretNarrative.innerHTML = scenario.narrative.map(line =>
@@ -1806,6 +1867,7 @@ const UI = (() => {
   function showStoryScenario(scenario) {
     if (!scenario) return;
     closeCrewOverlay();
+    const scenarioToken = ++storyScenarioToken;
 
     els.secretTitle.textContent = scenario.name;
     els.secretNarrative.innerHTML = scenario.narrative.map(line =>
@@ -1851,6 +1913,7 @@ const UI = (() => {
     els.gameScreen.classList.add('hidden');
     els.titleScreen.classList.add('hidden');
     els.secretScreen.classList.remove('hidden');
+    maybeHydrateStoryScenarioFromDirector(scenario, scenarioToken);
   }
 
   function showFileZero() {
@@ -2064,6 +2127,8 @@ const UI = (() => {
     stageMapNodes = [];
     directorStageToken++;
     deathReportToken++;
+    downtimeDialogueToken++;
+    storyScenarioToken++;
     clearBlackboxTypewriter();
     crewOverlayRole = 'engineer';
     crewOverlayDialogue = '';
@@ -3944,6 +4009,10 @@ const UI = (() => {
   function renderEventLog() {
     const s = GameState.get();
     const visibleEntries = s.eventLog.slice(0, 20);
+    if (logTypingTimeout) {
+      clearTimeout(logTypingTimeout);
+      logTypingTimeout = null;
+    }
 
     els.eventLog.innerHTML = visibleEntries.map((entry, index) => {
       const typeClass = entry.type ? `log-${entry.type}` : 'log-system';
@@ -3965,12 +4034,16 @@ const UI = (() => {
       const textToType = visibleEntries[0].text;
       
       function typeLog() {
+        if (!newestEntry.isConnected) return;
         if (charIndex < textToType.length) {
           newestEntry.textContent += textToType.charAt(charIndex);
           charIndex++;
-          setTimeout(typeLog, 10);
+          logTypingTimeout = setTimeout(typeLog, 10);
         } else {
-          newestEntry.parentElement.classList.remove('typing-effect');
+          if (newestEntry.parentElement) {
+            newestEntry.parentElement.classList.remove('typing-effect');
+          }
+          logTypingTimeout = null;
         }
       }
       typeLog();
@@ -3981,6 +4054,10 @@ const UI = (() => {
   }
 
   function clearEventLog() {
+    if (logTypingTimeout) {
+      clearTimeout(logTypingTimeout);
+      logTypingTimeout = null;
+    }
     els.eventLog.innerHTML = '';
   }
 
@@ -4335,7 +4412,7 @@ const UI = (() => {
 
   // ---- Idle Chatter & Downtime ----
 
-  function startIdleChatter() {
+  function startIdleChatter(dialogueToken = downtimeDialogueToken) {
     stopIdleChatter();
     idleChatterInterval = setInterval(() => {
       const s = GameState.get();
@@ -4351,6 +4428,11 @@ const UI = (() => {
       const role = aliveRoles[Math.floor(Math.random() * aliveRoles.length)];
       const info = GameState.CREW_ROLES[role];
       if (!info || !info.dialogue || !info.dialogue.idle) return;
+
+      if (Math.random() < 0.33) {
+        void maybeEmitAIDialogueLine('downtime', role, 'idle_checkin', dialogueToken);
+        return;
+      }
 
       const lines = info.dialogue.idle;
       const line = lines[Math.floor(Math.random() * lines.length)];
@@ -4380,21 +4462,31 @@ const UI = (() => {
     downtimeTimers = [];
   }
 
-  function queueDowntimeConversations(durationMs) {
+  function queueDowntimeConversations(durationMs, dialogueToken = downtimeDialogueToken) {
     const s = GameState.get();
     const candidates = DOWNTIME_REACTIVE_LINES.filter(item => item.when(s));
-    if (candidates.length === 0) return;
+    if (candidates.length > 0) {
+      const count = Math.min(2, candidates.length);
+      for (let i = 0; i < count; i++) {
+        const line = candidates[Math.floor(Math.random() * candidates.length)];
+        const delay = 1200 + (i * 2600) + Math.floor(Math.random() * 900);
+        if (delay >= durationMs - 700) continue;
+        setDowntimeTimer(() => {
+          if (!downtimeActive) return;
+          GameState.addLogEntry(line.text, line.type || 'crew');
+          renderEventLog();
+        }, delay);
+      }
+    }
 
-    const count = Math.min(2, candidates.length);
-    for (let i = 0; i < count; i++) {
-      const line = candidates[Math.floor(Math.random() * candidates.length)];
-      const delay = 1200 + (i * 2600) + Math.floor(Math.random() * 900);
-      if (delay >= durationMs - 700) continue;
-      setDowntimeTimer(() => {
-        if (!downtimeActive) return;
-        GameState.addLogEntry(line.text, line.type || 'crew');
-        renderEventLog();
-      }, delay);
+    if (Math.random() < 0.45) {
+      const aiDelay = 1500 + Math.floor(Math.random() * 1600);
+      if (aiDelay < durationMs - 700) {
+        setDowntimeTimer(() => {
+          if (!downtimeActive) return;
+          void maybeEmitAIDialogueLine('downtime', null, 'reactive_checkin', dialogueToken);
+        }, aiDelay);
+      }
     }
 
     if (s.tracks && s.tracks.trust <= 2 && GameState.getMutinyRisk() >= 4 && Math.random() < 0.4) {
@@ -4525,10 +4617,11 @@ const UI = (() => {
   function startDowntime(durationMs, callback) {
     downtimeActive = true;
     downtimeInteractionUsed = false;
+    const dialogueToken = ++downtimeDialogueToken;
     clearDowntimeTimers();
-    startIdleChatter();
+    startIdleChatter(dialogueToken);
     startAmbientLogs();
-    queueDowntimeConversations(durationMs);
+    queueDowntimeConversations(durationMs, dialogueToken);
     maybeTriggerDowntimeMicroChoice(durationMs);
 
     // Track-based run modifier: Drill >= 7 gives bonus power regen during downtime
