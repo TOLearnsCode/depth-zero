@@ -54,6 +54,10 @@ Mac with real audio. Step 7 needs real recordings.
   sometimes a verse is quoted or paraphrased with no reference at all. So all three
   signals matter; paraphrase matching stays on but with a high threshold (tune with
   real recordings) so the panel stays uncluttered.
+- **Screens:** the church already runs ProPresenter for the screens, so ProPresenter is
+  the main output and the app's `/display` page is a preview/backup. First Mac test
+  uses `/display` only; switch ProPresenter on (`SCRIPTURE_PROPRESENTER_ENABLED`) once
+  detection and Send live work. Version not confirmed yet (the API needs 7.9+).
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
   first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
