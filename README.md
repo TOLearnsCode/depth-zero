@@ -8,6 +8,15 @@ It runs locally on an Apple Silicon Mac.
 - **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings + FAISS), merged into one confidence score
 - **Output:** operator panel, full-screen browser display, ProPresenter 7 network API
 
+**Operator panel** (`http://localhost:8000/`): live transcript, suggested verses with
+**Send live**, preview, what's on screen, service log with timestamps.
+
+![Operator panel](docs/operator-panel.png)
+
+**Display** (`/display`, open it on every Mac that drives a screen): the verse full screen.
+
+![Display](docs/display-screen.png)
+
 See [CLAUDE.md](CLAUDE.md) for the architecture, build order and conventions.
 
 ## Quick start (Mac)

@@ -10,6 +10,7 @@ VERSES = [
     (19, 23, 4, 'Yea, though I walk through the valley of the shadow of death, I will fear no evil: for thou art with me; thy rod and thy staff they comfort me.'),
     (19, 23, 5, 'Thou preparest a table before me in the presence of mine enemies: thou anointest my head with oil; my cup runneth over.'),
     (19, 23, 6, 'Surely goodness and mercy shall follow me all the days of my life: and I will dwell in the house of the Lord for ever.'),
+    (12, 22, 5, 'And let them deliver it into the hand of the doers of the work, that have the oversight of the house of the Lord: and let them give it to the doers of the work which is in the house of the Lord, to repair the breaches of the house,'),
     (19, 119, 105, 'Thy word is a lamp unto my feet, and a light unto my path.'),
     (43, 3, 14, 'And as Moses lifted up the serpent in the wilderness, even so must the Son of man be lifted up:'),
     (43, 3, 15, 'That whosoever believeth in him should not perish, but have eternal life.'),

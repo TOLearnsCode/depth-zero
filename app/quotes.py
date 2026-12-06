@@ -68,6 +68,33 @@ class QuoteMatcher:
 
     FRAG = 8  # words per verse fragment
     STEP = 4
+    MIN_CONTENT = 3   # distinct content words the matched speech must share ...
+    MIN_RARITY = 7.0  # ... or a summed idf this high (two genuinely rare words)
+
+    def _substantive(self, words: list[str], region: str) -> bool:
+        """Is the overlap more than a stock phrase?
+
+        "in the house of the Lord", "the Son of God" or "the word of the Lord" turn
+        up in hundreds of verses and in everyday preaching; matching one of them is
+        not quoting any particular verse. Require several shared content words, or
+        rare ones ("the Lord is my shepherd": shepherd is rare).
+        """
+        shared = {w for w in words if w not in STOPWORDS and len(w) > 2} & set(region.split())
+        if len(shared) >= self.MIN_CONTENT:
+            return True
+        return sum(self.idf.get(w, 0.0) for w in shared) >= self.MIN_RARITY
+
+    def _match(self, needle: str, speech: str) -> float:
+        """Fuzzy score of `needle` inside `speech`, 0 unless the overlap is substantive."""
+        if len(needle) <= len(speech):
+            al = fuzz.partial_ratio_alignment(needle, speech, score_cutoff=self.min_score)
+            region = speech[al.dest_start:al.dest_end] if al else ""
+        else:  # speech is a quote of part of a short verse
+            al = fuzz.partial_ratio_alignment(speech, needle, score_cutoff=self.min_score)
+            region = speech
+        if not al or not self._substantive(needle.split(), region):
+            return 0.0
+        return al.score
 
     def _score(self, verse_text: str, speech: str) -> tuple[float, int]:
         """Return (best fuzzy score, approx. number of verse words matched).
@@ -77,23 +104,30 @@ class QuoteMatcher:
         """
         vwords = verse_text.split()
         best, span = 0.0, 0
-        if len(verse_text) <= len(speech):
-            s = fuzz.partial_ratio(verse_text, speech, score_cutoff=self.min_score)
+        nspeech = len(speech.split())
+        if nspeech >= min(len(vwords), self.FRAG):
+            s = self._match(verse_text, speech)
             if s:
-                best, span = s, len(vwords)
+                best, span = s, min(len(vwords), nspeech)
         if len(vwords) > self.FRAG + 2:
             good, fbest = 0, 0.0
             for k in range(0, len(vwords) - self.FRAG + 1, self.STEP):
-                frag = " ".join(vwords[k:k + self.FRAG])
-                s = fuzz.partial_ratio(frag, speech, score_cutoff=self.min_score)
+                s = self._match(" ".join(vwords[k:k + self.FRAG]), speech)
                 if s:
                     good += 1
                     fbest = max(fbest, s)
             if good:
                 fspan = min(len(vwords), self.FRAG + self.STEP * (good - 1))
-                if fspan >= span:
-                    best, span = max(best, fbest), fspan
+                if self._confidence(fbest, fspan) >= self._confidence(best, span):
+                    best, span = fbest, fspan
         return best, span
+
+    def _confidence(self, score: float, span_words: int) -> float:
+        """Score 80..100 -> 0.55..1.0, damped for short spans."""
+        if score < self.min_score:
+            return 0.0
+        base = 0.55 + 0.45 * (score - self.min_score) / (100 - self.min_score)
+        return base * (0.75 + 0.25 * min(1.0, span_words / 10))
 
     def match(self, text: str, limit: int = 3) -> list[QuoteMatch]:
         words = norm_words(text)
@@ -105,10 +139,7 @@ class QuoteMatcher:
             score, span_words = self._score(self.norm_text[i], speech)
             if score < self.min_score or span_words < self.min_words:
                 continue
-            # Confidence: score 80..100 -> 0.55..1.0, damped for short spans.
-            base = 0.55 + 0.45 * (score - self.min_score) / (100 - self.min_score)
-            length_factor = min(1.0, span_words / 10)
-            conf = base * (0.75 + 0.25 * length_factor)
+            conf = self._confidence(score, span_words)
             out.append(QuoteMatch(self.bible.verses[i], round(score, 1), round(conf, 3)))
         out.sort(key=lambda m: (m.confidence, m.score), reverse=True)
         return out[:limit]
