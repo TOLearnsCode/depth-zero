@@ -10,13 +10,14 @@
 <header>
   <button id="listen" class="btn">Start listening</button>
   <div class="meter" title="Input level"><div id="level"></div></div>
+  <span id="clock" class="clock" title="Time since the service started">--:--</span>
   <span id="chip-translation" class="chip">—</span>
   <span id="chip-semantic" class="chip">Paraphrase</span>
   <span id="chip-pp" class="chip">ProPresenter</span>
   <span id="chip-conn" class="chip bad">Disconnected</span>
   <span class="spacer"></span>
   <a href="/display" target="_blank" class="btn ghost">Open display ↗</a>
-  <button id="reset" class="btn ghost" title="Clear transcript and suggestions">Reset</button>
+  <button id="reset" class="btn ghost" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">New service</button>
 </header>
 <p id="error" class="error" hidden></p>
 
@@ -24,6 +25,12 @@
   <section class="col transcript-col">
     <h2>Transcript</h2>
     <div id="transcript" class="transcript"></div>
+    <h2 class="log-head">Service log
+      <span class="spacer"></span>
+      <a href="/api/log.txt" target="_blank" title="MM:SS Reference lines (YouTube chapters / sermon notes)">Timestamps</a>
+      <a href="/api/log.csv" title="Download the full log as CSV">CSV</a>
+    </h2>
+    <div id="log" class="log"></div>
     <form id="inject-form" class="row">
       <input id="inject" placeholder="Rehearse: type what the preacher says…" autocomplete="off">
       <button class="btn ghost">Feed</button>

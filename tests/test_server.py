@@ -1,15 +1,19 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app import server
 from app.detector import Detector
+from app.service_log import ServiceLog
 
 
 @pytest.fixture
-def client(bible, quotes, monkeypatch):
+def client(bible, quotes, tmp_path):
     server.hub.detector = Detector(bible, quotes)
     server.hub.suggestions.clear()
     server.hub.live = None
+    server.hub.log = ServiceLog(tmp_path / "logs")
     with TestClient(server.app) as c:
         yield c
 
@@ -41,3 +45,19 @@ def test_lookup_and_nudge(client):
         assert item["reference"] == "John 3:16"
         op.send_json({"type": "nudge", "item": item, "delta": 1})
         assert op.receive_json()["item"]["reference"] == "John 3:17"
+
+
+def test_timestamps_logged_and_exported(client, tmp_path):
+    server.hub.log.start(now=time.time() - 754)  # service began 12:34 ago
+    item = client.post("/api/inject", json={"text": "turn to Romans 8:28"}).json()["new_suggestions"][0]
+    assert item["time"] == "12:34"
+    log = client.get("/api/log").json()["entries"]
+    assert [(e["reference"], e["time"]) for e in log] == [("Romans 8:28", "12:34")]
+    with client.websocket_connect("/ws/operator") as op:
+        assert op.receive_json()["log"][0]["reference"] == "Romans 8:28"
+        op.send_json({"type": "send_live", "item": item})
+        msg = op.receive_json()
+        assert msg["type"] == "log" and msg["entries"][0]["live_times"] == ["12:34"]
+    assert client.get("/api/log.txt").text == "12:34 Romans 8:28\n"
+    assert "Romans 8:28" in client.get("/api/log.csv").text
+    assert list((tmp_path / "logs").glob("*.json"))

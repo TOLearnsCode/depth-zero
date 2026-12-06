@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,6 +24,7 @@ from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
 from .quotes import QuoteMatcher
+from .service_log import ServiceLog, fmt_elapsed
 from .transcribe import FakeTranscriber, merge_overlap
 
 log = logging.getLogger("scripture")
@@ -49,6 +50,7 @@ class Hub:
         self._worker: threading.Thread | None = None
         self._stop = threading.Event()
         self._audio = None
+        self.log = ServiceLog(settings.log_dir)
 
     # ---------------------------------------------------------------- sending
 
@@ -81,7 +83,14 @@ class Hub:
             "transcript": " ".join(self.transcript),
             "status": self.status,
             "threshold": settings.auto_suggest_threshold,
+            "log": self.log.to_list(),
+            "started_at": self.log.started_at,
         }
+
+    def _log_update(self, entries) -> None:
+        msg = {"type": "log", "entries": [e.to_dict() for e in entries],
+               "started_at": self.log.started_at}
+        self.from_thread(self.to_operators(msg))
 
     # --------------------------------------------------------------- pipeline
 
@@ -91,10 +100,16 @@ class Hub:
             return
         self.transcript.extend(new_text.split())
         self.from_thread(self.to_operators({"type": "transcript", "text": new_text}))
-        suggestions = self.detector.feed(new_text)
+        now = time.time()
+        self.log.ensure_started(now)
+        suggestions = self.detector.feed(new_text, now=now)
         if not suggestions:
             return
         items = [s.to_dict() for s in suggestions]
+        for it in items:
+            it["elapsed"] = round(self.log.elapsed(now), 1)
+            it["time"] = fmt_elapsed(it["elapsed"])
+        self._log_update([self.log.mention(it, now) for it in items])
         keys = {it["key"] for it in items}
         kept = [it for it in self.suggestions if it["key"] not in keys]  # upgrade replaces
         self.suggestions.clear()
@@ -149,6 +164,7 @@ class Hub:
         if self.listening:
             return
         self._stop.clear()
+        self.log.ensure_started()  # stopping/restarting mid-service keeps the clock
         self.status["error"] = None
         self.listening = True
         self._worker = threading.Thread(target=self._run, daemon=True, name="pipeline")
@@ -167,6 +183,10 @@ class Hub:
         self.live = {"reference": item["reference"], "text": item["text"],
                      "key": item.get("key"), "translation": self.status["translation"],
                      "at": time.time()}
+        entry = self.log.went_live(item)
+        self.live["time"] = fmt_elapsed(entry.live_at[-1])
+        await self.to_operators({"type": "log", "entries": [entry.to_dict()],
+                                 "started_at": self.log.started_at})
         await self.to_displays({"type": "live", **self.live})
         await self.to_operators({"type": "live", "live": self.live})
         if self.propresenter:
@@ -246,6 +266,23 @@ def api_state():
     return hub.state()
 
 
+@app.get("/api/log")
+def api_log():
+    return {"started_at": hub.log.started_at, "entries": hub.log.to_list()}
+
+
+@app.get("/api/log.csv")
+def api_log_csv():
+    return PlainTextResponse(hub.log.to_csv(), media_type="text/csv", headers={
+        "Content-Disposition": 'attachment; filename="scripture-log.csv"'})
+
+
+@app.get("/api/log.txt")
+def api_log_txt(live_only: bool = False):
+    """'MM:SS Reference' lines (YouTube chapters / sermon notes)."""
+    return PlainTextResponse(hub.log.to_chapters(live_only))
+
+
 @app.get("/api/devices")
 def api_devices():
     from .audio import list_input_devices
@@ -293,10 +330,11 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
     elif t == "inject":
         await asyncio.to_thread(hub.handle_text, msg.get("text", ""))
         return
-    elif t == "reset":
+    elif t == "reset":  # new service: clears everything and restarts the log clock
         hub.detector.reset()
         hub.suggestions.clear()
         hub.transcript.clear()
+        hub.log.start()
     await hub.to_operators(hub.state())
 
 

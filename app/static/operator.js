@@ -1,6 +1,6 @@
 // Operator panel: shows transcript + suggestions, sends verses live.
 const $ = (id) => document.getElementById(id);
-let ws, state = { listening:false, suggestions:[], threshold:0.6 }, selected = null;
+let ws, state = { listening:false, suggestions:[], threshold:0.6, log:[], started_at:null }, selected = null;
 
 function connect() {
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/operator`);
@@ -16,7 +16,7 @@ function handle(m) {
       state = m;
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
-      renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening();
+      renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
       break;
     case "transcript": appendTranscript(m.text); break;
     case "suggestions":
@@ -28,6 +28,15 @@ function handle(m) {
     case "live": renderLive(m.live); break;
     case "lookup": if (m.item) select(m.item); else flash($("lookup")); break;
     case "status": renderStatus(m.status); break;
+    case "log": {
+      state.started_at = m.started_at;
+      for (const e of m.entries) {
+        const i = state.log.findIndex((x) => x.id === e.id);
+        if (i >= 0) state.log[i] = e; else state.log.push(e);
+      }
+      renderLog();
+      break;
+    }
     case "level": $("level").style.width = Math.min(100, m.rms * 1500) + "%"; break;
   }
 }
@@ -58,6 +67,7 @@ function renderSuggestions() {
     el.innerHTML = `
       <div class="top">
         <span class="ref">${esc(s.reference)}</span>
+        ${s.time ? `<span class="when">${s.time}</span>` : ""}
         ${s.sources.map((x) => `<span class="badge ${x}">${x}</span>`).join("")}
         <span class="conf"><span class="bar"><div style="width:${Math.round(s.confidence*100)}%"></div></span>${Math.round(s.confidence*100)}%</span>
       </div>
@@ -82,8 +92,43 @@ function renderLive(live) {
   const l = $("live");
   if (!live) { l.className = "card live-card empty"; l.textContent = "Nothing on screen."; return; }
   l.className = "card live-card";
-  l.innerHTML = `<div class="ref">${esc(live.reference)}</div><div>${esc(live.text)}</div>`;
+  l.innerHTML = `<div class="ref">${esc(live.reference)}${live.time ? ` <small class="when">at ${live.time}</small>` : ""}</div><div>${esc(live.text)}</div>`;
 }
+
+function renderLog() {
+  const box = $("log");
+  if (!state.log.length) {
+    box.innerHTML = '<div class="empty">Scriptures are logged here with the time they were mentioned.</div>';
+    return;
+  }
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+  box.innerHTML = "";
+  for (const e of state.log) {
+    const row = document.createElement("div");
+    row.className = "row-entry";
+    const repeats = e.mentions.length > 1 ? `<small>×${e.mentions.length}</small>` : "";
+    row.title = `First mentioned ${e.time} (${e.at.slice(11)})` +
+      (e.mentions.length > 1 ? `\nMentions: ${e.mentions.map(fmt).join(", ")}` : "") +
+      (e.live_times.length ? `\nOn screen: ${e.live_times.join(", ")}` : "") +
+      (e.trigger ? `\n“${e.trigger.slice(-120)}”` : "");
+    row.innerHTML = `<span class="t">${e.time}</span><span class="r">${esc(e.reference)}${repeats}</span>` +
+      (e.live_times.length ? `<span class="live-tag">live ${e.live_times[0]}</span>` : "<span></span>");
+    row.onclick = () => select(e);
+    box.appendChild(row);
+  }
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function fmt(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  const mm = String(m).padStart(2, "0"), ss = String(s).padStart(2, "0");
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+setInterval(() => {
+  $("clock").textContent = state.started_at ? fmt(Date.now() / 1000 - state.started_at) : "--:--";
+}, 1000);
 
 function setChip(id, ok, text) {
   const c = $(id); c.className = "chip " + (ok ? "ok" : "bad"); if (text) c.textContent = text;
@@ -110,7 +155,9 @@ function sendLive() { if (selected) send({ type:"send_live", item:selected }); }
 function flash(el) { el.style.borderColor = "var(--live)"; setTimeout(() => (el.style.borderColor = ""), 600); }
 
 $("listen").onclick = () => send({ type: state.listening ? "stop" : "start" });
-$("reset").onclick = () => { selected = null; $("transcript").textContent = ""; send({ type:"reset" }); };
+$("reset").onclick = () => {
+  if (state.log.length && !confirm("Start a new service? This clears the transcript, suggestions and log (the old log stays saved in data/logs).")) return;
+  selected = null; state.log = []; $("transcript").textContent = ""; send({ type:"reset" }); };
 $("send").onclick = sendLive;
 $("clear").onclick = () => send({ type:"clear" });
 $("nudge-back").onclick = () => selected && send({ type:"nudge", item:selected, delta:-1 });

@@ -27,6 +27,19 @@ uvicorn app.server:app --host 0.0.0.0 --port 8000
 Keys in the panel: **Enter** sends the selected suggestion live, **Esc** clears the screen,
 **↑/↓** move through suggestions, **←/→** step to the previous or next verse.
 
+### Service log and timestamps
+
+Every scripture that is detected is logged with the time it was mentioned, counted from
+the start of the service. Verses sent to the screen get a "live" time too. The log
+appears under the transcript, and each session is saved to `data/logs/`. To export it:
+
+- **Timestamps** (`/api/log.txt`): `12:34 John 3:16` lines you can paste as YouTube
+  chapters or sermon notes. Add `?live_only=true` to list only what went on screen.
+- **CSV** (`/api/log.csv`): the full log, with wall-clock times, every repeat mention and
+  confidence.
+
+Click **New service** before each service to reset the clock.
+
 ### Feeding audio from the desk
 
 Install [BlackHole](https://existential.audio/blackhole/), route the desk/aux feed to it,

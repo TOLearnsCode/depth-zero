@@ -48,6 +48,7 @@ app/
   semantic.py      bge-small embeddings + FAISS paraphrase search
   detector.py      combines the three signals into ranked candidates with confidence
   propresenter.py  ProPresenter 7 API client
+  service_log.py   timestamped log of every scripture mentioned / sent live (data/logs/)
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
   static/          operator.html, display.html, js, css
 scripts/
@@ -72,6 +73,10 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
 -> pushed to operator panel over WebSocket. Above `auto_suggest_threshold` they
    are highlighted; nothing goes on screen until the operator clicks **Send live**
    (unless `auto_live_threshold` is set).
+-> every suggestion and every send-live is written to the service log with its
+   time since the service started (clock starts on first Start listening or
+   first detection; "New service" restarts it). Export: `/api/log`,
+   `/api/log.csv`, `/api/log.txt` (MM:SS lines, `?live_only=true`).
 
 ## Conventions
 

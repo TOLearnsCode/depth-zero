@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     db_path: Path = DATA / "bible.sqlite"
     index_path: Path = DATA / "verses.faiss"
     translation: str = "KJV"
+    log_dir: Path = DATA / "logs"  # one JSON service log per session
 
     # --- audio ---
     audio_device: str | None = None  # name or index; None = system default

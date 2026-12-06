@@ -37,3 +37,4 @@ data/*.sqlite
 data/*.faiss
 data/*.npy
 recordings/
+data/logs/
