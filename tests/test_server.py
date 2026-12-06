@@ -84,3 +84,16 @@ def test_final_transcript_endpoints(client, tmp_path):
     assert client.get("/api/final/..%2Fsecret").status_code == 404
     assert client.get("/api/state").json()["post"]["state"] == "done"
     server.hub.post = {"state": "idle", "files": {}, "error": None, "service": None}
+
+
+def test_every_display_gets_the_verse(client):
+    """Several Macs can each open /display; Send live reaches all of them."""
+    with client.websocket_connect("/ws/operator") as op, \
+            client.websocket_connect("/ws/display") as d1, \
+            client.websocket_connect("/ws/display") as d2:
+        op.receive_json()
+        item = client.post("/api/inject", json={"text": "turn to John 3:16"}).json()["new_suggestions"][0]
+        op.send_json({"type": "send_live", "item": item})
+        assert d1.receive_json()["reference"] == d2.receive_json()["reference"] == "John 3:16"
+        with client.websocket_connect("/ws/display") as late:  # a Mac that joins later
+            assert late.receive_json()["reference"] == "John 3:16"

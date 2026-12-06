@@ -96,6 +96,21 @@ SCRIPTURE_FAKE_TRANSCRIBER=1 uvicorn app.server:app --port 8000
 Use the panel's **Rehearse** box (or `POST /api/inject {"text": "..."}`) to feed text as if
 it were spoken.
 
+### Screens on other Macs
+
+Any computer on the same network can show the display. On each Mac that drives a
+screen, open `http://<sound-desk-mac>.local:8000/display` (the name is in System
+Settings → General → Sharing → Local hostname), then double-click it for full screen.
+Every display updates on the same Send live, and a display that connects late shows
+whatever is already live. If macOS asks whether to allow incoming connections for
+Python on the sound-desk Mac, click Allow.
+
+To open it full screen with no browser bars (e.g. at login), use Chrome's kiosk mode:
+
+```bash
+open -na "Google Chrome" --args --kiosk http://<sound-desk-mac>.local:8000/display
+```
+
 ### ProPresenter
 
 1. In ProPresenter 7.9 or later, turn on **Settings → Network → Enable Network** and note the port.

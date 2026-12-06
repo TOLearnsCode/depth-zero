@@ -58,6 +58,9 @@ Mac with real audio. Step 7 needs real recordings.
   the main output and the app's `/display` page is a preview/backup. First Mac test
   uses `/display` only; switch ProPresenter on (`SCRIPTURE_PROPRESENTER_ENABLED`) once
   detection and Send live work. Version not confirmed yet (the API needs 7.9+).
+  Scripture is shown full screen. Several Macs each drive a different screen; each can
+  open `/display` (all update together). Whether those Macs' screens are driven by
+  ProPresenter (so the app should send to several ProPresenter hosts) is still open.
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
   first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
