@@ -44,6 +44,8 @@ Mac with real audio. Step 7 needs real recordings.
 - **Audio:** a feed from the desk goes into the Mac (an audio interface or the desk's
   USB out shows up as an input device; BlackHole is only needed for routing between
   apps). Untested so far.
+- **Translation:** the pastor preaches from the KJV, which is the default and public
+  domain, so exact quote matching is the primary signal and no licence is needed.
 
 ## Layout
 
