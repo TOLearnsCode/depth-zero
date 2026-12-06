@@ -54,6 +54,9 @@ Mac with real audio. Step 7 needs real recordings.
   sometimes a verse is quoted or paraphrased with no reference at all. So all three
   signals matter; paraphrase matching stays on but with a high threshold (tune with
   real recordings) so the panel stays uncluttered.
+- **Music:** worship songs are on the same desk feed, but handling them is deferred.
+  The owner wants the main features (listen, detect, send live, transcript) working
+  first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
 
 ## Layout
 
