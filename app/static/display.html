@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scripture — Display</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; color:#fff; overflow:hidden; cursor:none; }
+  #stage { position:absolute; inset:6vh 7vw; display:flex; flex-direction:column; justify-content:center;
+           opacity:0; transition:opacity .45s ease; }
+  #stage.show { opacity:1; }
+  #text { font-family: Georgia, "Times New Roman", serif; line-height:1.3; text-align:center;
+          text-shadow:0 2px 12px rgba(0,0,0,.6); }
+  #ref { margin-top:3vh; text-align:center; font:600 3.6vh/1 -apple-system, "Segoe UI", sans-serif;
+         letter-spacing:.04em; color:#d8c690; }
+  #hint { position:fixed; bottom:12px; right:16px; color:#333; font:12px sans-serif; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="text"></div><div id="ref"></div></div>
+<div id="hint">Double-click for full screen</div>
+<script>
+const stage = document.getElementById("stage"), textEl = document.getElementById("text"),
+      refEl = document.getElementById("ref"), hint = document.getElementById("hint");
+
+function fit() {
+  // Largest font size (vh) at which the verse fits the stage.
+  let lo = 2.5, hi = 9;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    textEl.style.fontSize = mid + "vh";
+    const fits = textEl.scrollHeight + refEl.offsetHeight + innerHeight * 0.03 <= stage.clientHeight
+                 && textEl.scrollWidth <= stage.clientWidth;
+    fits ? (lo = mid) : (hi = mid);
+  }
+  textEl.style.fontSize = lo + "vh";
+}
+
+function show(m) {
+  stage.classList.remove("show");
+  setTimeout(() => {
+    textEl.textContent = m.text;
+    refEl.textContent = m.reference + (m.translation ? "  ·  " + m.translation : "");
+    fit();
+    stage.classList.add("show");
+  }, stage.textContent.trim() ? 300 : 0);
+}
+function clear() { stage.classList.remove("show"); }
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/display`);
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); m.type === "live" ? show(m) : m.type === "clear" && clear(); };
+  ws.onclose = () => setTimeout(connect, 1500);
+  setInterval(() => ws.readyState === 1 && ws.send("ping"), 20000);
+}
+document.addEventListener("dblclick", () => {
+  document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+});
+document.addEventListener("fullscreenchange", () => (hint.hidden = !!document.fullscreenElement));
+addEventListener("resize", fit);
+connect();
+</script>
+</body>
+</html>

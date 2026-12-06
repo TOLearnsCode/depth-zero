@@ -1,0 +1,94 @@
+# CLAUDE.md — Live Scripture Detection
+
+Listens to a sermon live, works out which Bible verse the preacher is quoting,
+referencing or paraphrasing, and lets an operator send it to a full-screen
+display and to ProPresenter with one click.
+
+Target machine: Apple Silicon Mac (M4) at the sound desk.
+
+## Stack
+
+| Concern | Choice |
+|---|---|
+| Language | Python 3.11+ (backend) |
+| Speech to text | MLX Whisper, `mlx-community/whisper-large-v3-turbo`, on the M4 |
+| Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk |
+| Scripture data | Public-domain Bible (KJV by default, WEB/ASV etc. supported) in SQLite |
+| Exact quote matching | `rapidfuzz` |
+| Paraphrase matching | `sentence-transformers` + `BAAI/bge-small-en-v1.5`, FAISS index of every verse |
+| Reference spotting | Regex + book-name/alias list ("turn to John 3", "first Corinthians thirteen four") |
+| Server | FastAPI with WebSockets |
+| Operator panel and display | Plain HTML + JS in `app/static/` (no build step) |
+| ProPresenter output | ProPresenter 7 network API (added after the display works) |
+
+## Build order
+
+1. [x] Plan and stack in this file.
+2. [x] Live transcription from the mic (`app/audio.py`, `app/transcribe.py`).
+3. [x] Verse database and exact reference spotting (`scripts/build_bible_db.py`, `app/bible.py`, `app/references.py`).
+4. [x] Paraphrase matching with a confidence score (`app/quotes.py`, `app/semantic.py`, `app/detector.py`).
+5. [x] Operator panel with a "send live" button, plus the full-screen display (`app/server.py`, `app/static/`).
+6. [x] ProPresenter output (`app/propresenter.py`).
+7. [ ] Test on real service recordings and tune the threshold (`scripts/evaluate.py`).
+
+Steps 2–6 are scaffolded and unit-tested on Linux; they still need a run on the
+Mac with real audio. Step 7 needs real recordings.
+
+## Layout
+
+```
+app/
+  config.py        settings (env vars prefixed SCRIPTURE_)
+  audio.py         sounddevice capture -> fixed-length overlapping windows
+  transcribe.py    MLX Whisper wrapper (+ FakeTranscriber for tests / non-Mac)
+  bible.py         SQLite verse store
+  books.py         66 books, aliases, spoken-number parsing
+  references.py    explicit reference spotting ("John 3:16", "turn to Romans 8")
+  quotes.py        rapidfuzz exact/near-exact quote matching
+  semantic.py      bge-small embeddings + FAISS paraphrase search
+  detector.py      combines the three signals into ranked candidates with confidence
+  propresenter.py  ProPresenter 7 API client
+  server.py        FastAPI app, WebSocket hub, pipeline lifecycle
+  static/          operator.html, display.html, js, css
+scripts/
+  build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
+  build_index.py     embed every verse and write the FAISS index
+  transcribe_file.py run a recording through Whisper and save a transcript
+  evaluate.py        score detector against labelled transcripts, sweep thresholds
+tests/               pytest; no Mac, no model downloads needed
+```
+
+## Pipeline
+
+audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s)
+-> detector:
+  1. **Reference** (regex): explicit "Book chapter:verse" -> confidence 0.95–0.99.
+     Chapter-only ("turn to John 3") -> chapter suggestion, lower confidence.
+  2. **Quote** (rapidfuzz `partial_ratio` against verses, prefiltered by rare-word
+     inverted index) -> confidence = score/100, scaled.
+  3. **Paraphrase** (cosine similarity from FAISS on bge-small embeddings)
+     -> confidence mapped from similarity via `semantic_floor`/`semantic_ceiling`.
+-> candidates merged per verse (max + small bonus when signals agree)
+-> pushed to operator panel over WebSocket. Above `auto_suggest_threshold` they
+   are highlighted; nothing goes on screen until the operator clicks **Send live**
+   (unless `auto_live_threshold` is set).
+
+## Conventions
+
+- Verse ids are `book_id*1_000_000 + chapter*1_000 + verse` (e.g. John 3:16 = 43003016).
+- Heavy/optional deps (mlx_whisper, sentence_transformers, faiss, sounddevice) are
+  imported lazily inside functions so tests and the server run without them.
+- Keep the front end dependency-free; no bundler.
+- Tests: `pytest -q`. Add a test with every detector change. Do not lower tests to pass.
+- Thresholds live in `app/config.py`; tune them with `scripts/evaluate.py`, not by hand-editing code.
+
+## Run (on the Mac)
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-mac.txt
+python scripts/build_bible_db.py --translation KJV
+python scripts/build_index.py
+uvicorn app.server:app --host 0.0.0.0 --port 8000
+# operator: http://localhost:8000/   display: http://localhost:8000/display
+```

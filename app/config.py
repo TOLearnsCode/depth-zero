@@ -1,0 +1,57 @@
+"""Settings. Override any field with an env var prefixed SCRIPTURE_, e.g.
+SCRIPTURE_AUDIO_DEVICE="BlackHole 2ch" or SCRIPTURE_AUTO_SUGGEST_THRESHOLD=0.7.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="SCRIPTURE_", env_file=".env", extra="ignore")
+
+    # --- data ---
+    db_path: Path = DATA / "bible.sqlite"
+    index_path: Path = DATA / "verses.faiss"
+    translation: str = "KJV"
+
+    # --- audio ---
+    audio_device: str | None = None  # name or index; None = system default
+    sample_rate: int = 16_000
+    window_seconds: float = 6.0
+    hop_seconds: float = 1.5
+    silence_rms: float = 0.004  # windows quieter than this are skipped
+
+    # --- speech to text ---
+    whisper_model: str = "mlx-community/whisper-large-v3-turbo"
+    whisper_language: str = "en"
+    fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
+
+    # --- detection ---
+    transcript_context_seconds: float = 30.0
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    semantic_enabled: bool = True
+    semantic_top_k: int = 5
+    semantic_floor: float = 0.55  # cosine sim mapped to confidence 0
+    semantic_ceiling: float = 0.85  # cosine sim mapped to confidence 1
+    quote_min_score: float = 80.0  # rapidfuzz partial_ratio cut-off
+    quote_min_words: int = 5
+    auto_suggest_threshold: float = 0.60  # highlight in operator panel
+    auto_live_threshold: float | None = None  # if set, send live automatically
+    suggestion_cooldown_seconds: float = 20.0  # don't re-suggest same verse
+
+    # --- ProPresenter ---
+    propresenter_enabled: bool = False
+    propresenter_host: str = "127.0.0.1"
+    propresenter_port: int = 1025
+    propresenter_mode: str = "message"  # "message" or "stage"
+    propresenter_message_id: str = "Scripture"  # message name, UUID or index
+    propresenter_text_token: str = "Text"
+    propresenter_reference_token: str = "Reference"
+
+
+settings = Settings()

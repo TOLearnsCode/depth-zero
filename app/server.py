@@ -1,0 +1,329 @@
+"""FastAPI server: runs the listen -> transcribe -> detect pipeline in a background
+thread and talks to the operator panel and display over WebSockets.
+
+    uvicorn app.server:app --host 0.0.0.0 --port 8000
+    operator: http://<mac>:8000/      display: http://<mac>:8000/display
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .bible import Bible
+from .config import settings
+from .detector import Detector, Suggestion
+from .quotes import QuoteMatcher
+from .transcribe import FakeTranscriber, merge_overlap
+
+log = logging.getLogger("scripture")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+STATIC = Path(__file__).parent / "static"
+
+
+class Hub:
+    """Shared state + WebSocket fan-out."""
+
+    def __init__(self) -> None:
+        self.operators: set[WebSocket] = set()
+        self.displays: set[WebSocket] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.suggestions: deque[dict] = deque(maxlen=30)
+        self.transcript: deque[str] = deque(maxlen=400)
+        self.live: dict | None = None
+        self.listening = False
+        self.status: dict = {"propresenter": {"connected": False, "enabled": False},
+                             "semantic": False, "translation": "?", "error": None}
+        self.detector: Detector | None = None
+        self.propresenter = None
+        self._worker: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._audio = None
+
+    # ---------------------------------------------------------------- sending
+
+    async def _send(self, clients: set[WebSocket], msg: dict) -> None:
+        dead = []
+        for ws in list(clients):
+            try:
+                await ws.send_json(msg)
+            except Exception:  # noqa: BLE001
+                dead.append(ws)
+        for ws in dead:
+            clients.discard(ws)
+
+    async def to_operators(self, msg: dict) -> None:
+        await self._send(self.operators, msg)
+
+    async def to_displays(self, msg: dict) -> None:
+        await self._send(self.displays, msg)
+
+    def from_thread(self, coro) -> None:
+        if self.loop:
+            asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def state(self) -> dict:
+        return {
+            "type": "state",
+            "listening": self.listening,
+            "live": self.live,
+            "suggestions": list(self.suggestions),
+            "transcript": " ".join(self.transcript),
+            "status": self.status,
+            "threshold": settings.auto_suggest_threshold,
+        }
+
+    # --------------------------------------------------------------- pipeline
+
+    def handle_text(self, new_text: str) -> None:
+        """Called from the worker thread (or /api/inject) with new transcript words."""
+        if not new_text:
+            return
+        self.transcript.extend(new_text.split())
+        self.from_thread(self.to_operators({"type": "transcript", "text": new_text}))
+        suggestions = self.detector.feed(new_text)
+        if not suggestions:
+            return
+        items = [s.to_dict() for s in suggestions]
+        keys = {it["key"] for it in items}
+        kept = [it for it in self.suggestions if it["key"] not in keys]  # upgrade replaces
+        self.suggestions.clear()
+        self.suggestions.extend(items + kept)
+        self.from_thread(self.to_operators({"type": "suggestions", "items": items}))
+        top = suggestions[0]
+        if settings.auto_live_threshold is not None and top.confidence >= settings.auto_live_threshold \
+                and not top.chapter_only:
+            self.from_thread(self.go_live(top.to_dict()))
+
+    def _run(self) -> None:
+        try:
+            if settings.fake_transcriber:
+                transcriber = FakeTranscriber()
+                windows = self._fake_windows()
+            else:
+                from .audio import AudioWindows, rms
+                from .transcribe import MLXWhisperTranscriber
+
+                transcriber = MLXWhisperTranscriber(settings.whisper_model, settings.whisper_language)
+                self._audio = AudioWindows(settings.audio_device, settings.sample_rate,
+                                           settings.window_seconds, settings.hop_seconds)
+                windows = iter(self._audio)
+            prev: list[str] = []
+            last_level = 0.0
+            for window in windows:
+                if self._stop.is_set():
+                    break
+                if self._audio and time.time() - last_level > 0.5:
+                    last_level = time.time()
+                    self.from_thread(self.to_operators({"type": "level", "rms": self._audio.level}))
+                if not settings.fake_transcriber and rms(window) < settings.silence_rms:
+                    continue
+                prompt = " ".join(list(self.transcript)[-30:])
+                words = transcriber.transcribe(window, prompt=prompt).split()
+                new = merge_overlap(prev, words)
+                prev = (prev + new)[-60:]
+                self.handle_text(" ".join(new))
+        except Exception as e:  # noqa: BLE001
+            log.exception("pipeline stopped")
+            self.status["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            self.listening = False
+            self.from_thread(self.to_operators(self.state()))
+
+    def _fake_windows(self):
+        while not self._stop.is_set():
+            time.sleep(settings.hop_seconds * 2)
+            yield np.zeros(10, dtype=np.float32)
+
+    def start(self) -> None:
+        if self.listening:
+            return
+        self._stop.clear()
+        self.status["error"] = None
+        self.listening = True
+        self._worker = threading.Thread(target=self._run, daemon=True, name="pipeline")
+        self._worker.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._audio:
+            self._audio.stop()
+            self._audio = None
+        self.listening = False
+
+    # ------------------------------------------------------------------ output
+
+    async def go_live(self, item: dict) -> None:
+        self.live = {"reference": item["reference"], "text": item["text"],
+                     "key": item.get("key"), "translation": self.status["translation"],
+                     "at": time.time()}
+        await self.to_displays({"type": "live", **self.live})
+        await self.to_operators({"type": "live", "live": self.live})
+        if self.propresenter:
+            try:
+                await self.propresenter.show(self.live["reference"], self.live["text"])
+                self.status["propresenter"]["connected"] = True
+            except Exception as e:  # noqa: BLE001
+                log.warning("ProPresenter show failed: %s", e)
+                self.status["propresenter"] = {"enabled": True, "connected": False, "error": str(e)}
+                await self.to_operators({"type": "status", "status": self.status})
+
+    async def clear(self) -> None:
+        self.live = None
+        await self.to_displays({"type": "clear"})
+        await self.to_operators({"type": "live", "live": None})
+        if self.propresenter:
+            try:
+                await self.propresenter.clear()
+            except Exception as e:  # noqa: BLE001
+                log.warning("ProPresenter clear failed: %s", e)
+
+
+hub = Hub()
+
+
+def build_detector() -> Detector:
+    bible = Bible(settings.db_path)
+    hub.status["translation"] = bible.translation
+    quotes = QuoteMatcher(bible, settings.quote_min_score, settings.quote_min_words)
+    semantic = None
+    if settings.semantic_enabled:
+        try:
+            from .semantic import SemanticMatcher
+
+            semantic = SemanticMatcher.from_settings(bible, settings)
+            hub.status["semantic"] = True
+        except ImportError as e:
+            log.warning("Paraphrase matching disabled (%s). pip install -r requirements-mac.txt", e)
+    return Detector(bible, quotes, semantic, suggest_threshold=settings.auto_suggest_threshold,
+                    cooldown=settings.suggestion_cooldown_seconds,
+                    semantic_top_k=settings.semantic_top_k)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    hub.loop = asyncio.get_running_loop()
+    if hub.detector is None:
+        hub.detector = build_detector()
+    if settings.propresenter_enabled:
+        from .propresenter import ProPresenter
+
+        hub.propresenter = ProPresenter.from_settings(settings)
+        st = await hub.propresenter.status()
+        hub.status["propresenter"] = {"enabled": True, **st}
+    yield
+    hub.stop()
+    if hub.propresenter:
+        await hub.propresenter.aclose()
+
+
+app = FastAPI(title="Live Scripture", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/")
+def operator_page():
+    return FileResponse(STATIC / "operator.html")
+
+
+@app.get("/display")
+def display_page():
+    return FileResponse(STATIC / "display.html")
+
+
+@app.get("/api/state")
+def api_state():
+    return hub.state()
+
+
+@app.get("/api/devices")
+def api_devices():
+    from .audio import list_input_devices
+
+    return list_input_devices()
+
+
+class InjectBody(BaseModel):
+    text: str
+
+
+@app.post("/api/inject")
+def api_inject(body: InjectBody):
+    """Feed text as if it had been transcribed (testing / rehearsal without audio)."""
+    before = len(hub.suggestions)
+    hub.handle_text(body.text)
+    return {"new_suggestions": list(hub.suggestions)[: len(hub.suggestions) - before]}
+
+
+async def _operator_command(msg: dict, ws: WebSocket) -> None:
+    t = msg.get("type")
+    if t == "start":
+        hub.start()
+    elif t == "stop":
+        hub.stop()
+    elif t == "send_live":
+        await hub.go_live(msg["item"])
+        return
+    elif t == "clear":
+        await hub.clear()
+        return
+    elif t == "lookup":
+        s: Suggestion | None = hub.detector.parse_manual(msg.get("query", ""))
+        await ws.send_json({"type": "lookup", "item": s.to_dict() if s else None,
+                            "query": msg.get("query", "")})
+        return
+    elif t == "nudge":  # move a suggestion one verse forward/back
+        item = msg["item"]
+        d = int(msg.get("delta", 1))
+        start = max(1, item["verse_start"] + d)
+        end = max(start, item["verse_end"] + d)
+        s = hub.detector.lookup(item["book"], item["chapter"], start, end)
+        await ws.send_json({"type": "lookup", "item": s.to_dict() if s else None})
+        return
+    elif t == "inject":
+        await asyncio.to_thread(hub.handle_text, msg.get("text", ""))
+        return
+    elif t == "reset":
+        hub.detector.reset()
+        hub.suggestions.clear()
+        hub.transcript.clear()
+    await hub.to_operators(hub.state())
+
+
+@app.websocket("/ws/operator")
+async def ws_operator(ws: WebSocket):
+    await ws.accept()
+    hub.operators.add(ws)
+    await ws.send_json(hub.state())
+    try:
+        while True:
+            await _operator_command(await ws.receive_json(), ws)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.operators.discard(ws)
+
+
+@app.websocket("/ws/display")
+async def ws_display(ws: WebSocket):
+    await ws.accept()
+    hub.displays.add(ws)
+    if hub.live:
+        await ws.send_json({"type": "live", **hub.live})
+    try:
+        while True:
+            await ws.receive_text()  # keepalive pings
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.displays.discard(ws)

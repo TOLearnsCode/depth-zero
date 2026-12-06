@@ -1,79 +1,68 @@
-# DEPTH ZERO
+# Live Scripture
 
-DEPTH ZERO is a high-pressure browser roguelike where you direct Hadal-6 station through cascading emergencies under extreme depth stress. Every choice can alter crew trust, mission direction, and late-run outcomes.
+Listens to a sermon, works out which Bible verse is being read, quoted or
+paraphrased, and puts it on screen when the operator clicks **Send live**.
+It runs locally on an Apple Silicon Mac.
 
-## Highlights
+- **Speech to text:** MLX Whisper large-v3-turbo
+- **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings + FAISS), merged into one confidence score
+- **Output:** operator panel, full-screen browser display, ProPresenter 7 network API
 
-- Crisis-driven gameplay with escalating severity, complications, and scheduled fallout.
-- Story tracks (`trust`, `drill`, `signal`) that shape scenarios, dialogue, and endings.
-- Mutiny and impostor arcs with delayed reveals and branching consequences.
-- Tactile action gates (hold-to-act, key sequence override, grid calibration).
-- Crew relationships, downtime interactions, and role-based clutch moments.
-- End-run blackbox timeline, AI archetype eulogy, badges, and shareable final log card.
+See [CLAUDE.md](CLAUDE.md) for the architecture, build order and conventions.
 
-## Gameplay Loop
-
-1. Review active crisis and station state.
-2. Choose one of four actions under time pressure.
-3. Resolve immediate effects and delayed echoes.
-4. Enter downtime for chatter, micro-choices, and forecasting.
-5. Survive five crises per stage and push deeper.
-
-The game is tuned around: anticipation -> hard choice -> reveal -> reward -> next hook.
-
-## Controls
-
-- `1`-`4`: Select crisis actions.
-- Hold (`mouse` or `1`-`4` key) on hold-gated actions until completion.
-- Type override sequence on key-sequence gates.
-- Click highlighted targets on grid-calibration gates.
-- `R`: Continue from rewards overlay.
-- `Space`: Continue stage/death overlay.
-- `C`: Open crew overlay (when allowed).
-- `M`: Toggle map overlay.
-- `Enter`: Start/restart run.
-- `Esc`: Return to title from game-over or close overlays.
-
-## Run Locally
-
-This is a vanilla JS browser project (no build step required).
+## Quick start (Mac)
 
 ```bash
-python3 -m http.server 3000
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-mac.txt
+python scripts/build_bible_db.py --translation KJV   # public-domain KJV -> data/bible.sqlite
+python scripts/build_index.py                        # verse embeddings -> data/verses.faiss
+cp .env.example .env                                 # pick audio device, thresholds, ProPresenter
+uvicorn app.server:app --host 0.0.0.0 --port 8000
 ```
 
-Open:
+- Operator panel: <http://localhost:8000/>
+- Display: <http://localhost:8000/display>. Open it on the projector output and double-click for full screen.
 
-- [http://localhost:3000](http://localhost:3000)
+Keys in the panel: **Enter** sends the selected suggestion live, **Esc** clears the screen,
+**↑/↓** move through suggestions, **←/→** step to the previous or next verse.
 
-## Project Architecture
+### Feeding audio from the desk
 
-- `gameState.js`: Single source of truth for run state, tracks, crew, flags, meta upgrades, persistence.
-- `crisisEngine.js`: Crisis generation, action schemas, story scenario logic, resolution effects.
-- `ui.js`: DOM rendering, game flow, input handling, overlays, audio, and visual feedback.
-- `index.html`: Main UI structure and styling for terminal-like presentation.
+Install [BlackHole](https://existential.audio/blackhole/), route the desk/aux feed to it,
+and set `SCRIPTURE_AUDIO_DEVICE="BlackHole 2ch"`. `GET /api/devices` lists input devices.
 
-## Deployment
+### Without a Mac / without audio
 
-Deployment is configured for Vercel via `vercel.json`:
+```bash
+pip install -r requirements.txt
+python scripts/build_bible_db.py
+SCRIPTURE_FAKE_TRANSCRIBER=1 uvicorn app.server:app --port 8000
+```
 
-- Clean URLs enabled.
-- Global cache-control header currently set to `public, max-age=3600`.
+Use the panel's **Rehearse** box (or `POST /api/inject {"text": "..."}`) to feed text as if
+it were spoken.
 
-## Roadmap (Near-Term)
+### ProPresenter
 
-- Additional stage boss variety and arc payoff scenes.
-- More conditioned downtime dialogue packs.
-- Balance passes on override mini-game rates and risk/reward clarity.
-- Expanded post-run analytics and timeline explainability.
+1. In ProPresenter 7.9 or later, turn on **Settings → Network → Enable Network** and note the port.
+2. Create a Message named `Scripture` whose text contains the tokens `{Text}` and `{Reference}`.
+3. Set `SCRIPTURE_PROPRESENTER_ENABLED=true` and set the host and port in `.env`.
+   To show verses on the stage display only, set `SCRIPTURE_PROPRESENTER_MODE=stage`.
 
-## Contributing and Policies
+### Tuning on real services
 
-- Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- Security policy: [SECURITY.md](SECURITY.md)
-- Changelog: [CHANGELOG.md](CHANGELOG.md)
+```bash
+python scripts/transcribe_file.py recordings/2026-11-29.m4a          # -> .transcript.jsonl
+# write recordings/2026-11-29.labels.csv:  time_seconds,reference
+python scripts/evaluate.py recordings/2026-11-29.transcript.jsonl recordings/2026-11-29.labels.csv --semantic
+```
 
-## License
+The script prints precision, recall and latency for each threshold and recommends a value for
+`SCRIPTURE_AUTO_SUGGEST_THRESHOLD`.
 
-MIT. See [LICENSE](LICENSE).
+## Tests
+
+```bash
+pytest -q
+```

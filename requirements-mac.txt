@@ -1,0 +1,6 @@
+-r requirements.txt
+# Apple Silicon only
+mlx-whisper>=0.4
+sounddevice>=0.4.6
+sentence-transformers>=2.7
+faiss-cpu>=1.8

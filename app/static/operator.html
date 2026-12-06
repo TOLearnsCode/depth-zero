@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scripture — Operator</title>
+<link rel="stylesheet" href="/static/operator.css">
+</head>
+<body>
+<header>
+  <button id="listen" class="btn">Start listening</button>
+  <div class="meter" title="Input level"><div id="level"></div></div>
+  <span id="chip-translation" class="chip">—</span>
+  <span id="chip-semantic" class="chip">Paraphrase</span>
+  <span id="chip-pp" class="chip">ProPresenter</span>
+  <span id="chip-conn" class="chip bad">Disconnected</span>
+  <span class="spacer"></span>
+  <a href="/display" target="_blank" class="btn ghost">Open display ↗</a>
+  <button id="reset" class="btn ghost" title="Clear transcript and suggestions">Reset</button>
+</header>
+<p id="error" class="error" hidden></p>
+
+<main>
+  <section class="col transcript-col">
+    <h2>Transcript</h2>
+    <div id="transcript" class="transcript"></div>
+    <form id="inject-form" class="row">
+      <input id="inject" placeholder="Rehearse: type what the preacher says…" autocomplete="off">
+      <button class="btn ghost">Feed</button>
+    </form>
+  </section>
+
+  <section class="col">
+    <h2>Suggestions <small>highlighted ≥ <span id="threshold">0.60</span></small></h2>
+    <div id="suggestions" class="suggestions"></div>
+  </section>
+
+  <section class="col">
+    <h2>Preview</h2>
+    <form id="lookup-form" class="row">
+      <input id="lookup" placeholder="Look up: John 3:16, rom 8 28-30" autocomplete="off">
+      <button class="btn ghost">Find</button>
+    </form>
+    <div id="preview" class="card preview empty">Click a suggestion to preview it.</div>
+    <div class="row">
+      <button id="nudge-back" class="btn ghost" title="Previous verse">◀ verse</button>
+      <button id="nudge-fwd" class="btn ghost" title="Next verse">verse ▶</button>
+      <span class="spacer"></span>
+      <button id="send" class="btn live">Send live ⏎</button>
+    </div>
+
+    <h2>On screen</h2>
+    <div id="live" class="card live-card empty">Nothing on screen.</div>
+    <button id="clear" class="btn danger">Clear screen  Esc</button>
+  </section>
+</main>
+<script src="/static/operator.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+import hashlib
+import re
+
+import numpy as np
+import pytest
+
+from app.bible import Bible, create_db
+from app.quotes import QuoteMatcher
+
+from .fixture_verses import VERSES
+
+
+@pytest.fixture(scope="session")
+def bible(tmp_path_factory) -> Bible:
+    path = tmp_path_factory.mktemp("db") / "bible.sqlite"
+    create_db(path, VERSES, "KJV")
+    return Bible(path)
+
+
+@pytest.fixture(scope="session")
+def quotes(bible) -> QuoteMatcher:
+    return QuoteMatcher(bible)
+
+
+class HashEmbedder:
+    """Deterministic bag-of-words embedder standing in for bge-small in tests."""
+
+    dim = 256
+
+    def encode(self, texts):
+        out = np.zeros((len(texts), self.dim), dtype="float32")
+        for i, t in enumerate(texts):
+            t = t.split(": ", 1)[-1] if t.startswith("Represent") else t
+            for w in re.findall(r"[a-z]+", t.lower()):
+                if len(w) > 3:
+                    out[i, int(hashlib.md5(w.encode()).hexdigest(), 16) % self.dim] += 1
+            n = np.linalg.norm(out[i])
+            if n:
+                out[i] /= n
+        return out
+
+
+@pytest.fixture
+def embedder():
+    return HashEmbedder()
