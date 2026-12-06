@@ -34,6 +34,17 @@ Target machine: Apple Silicon Mac (M4) at the sound desk.
 Steps 2–6 are scaffolded and unit-tested on Linux; they still need a run on the
 Mac with real audio. Step 7 needs real recordings.
 
+## Product decisions (from the owner)
+
+- **Operator:** whoever is on the desk that Sunday, so the panel must stay simple for
+  a non-technical volunteer. For now the owner runs it to prove it works. Verses
+  wait for a click on **Send live**; no auto-live by default.
+- **Recording:** services are recorded, not livestreamed (for now). Transcripts and
+  scripture timestamps are mainly for after the service.
+- **Audio:** a feed from the desk goes into the Mac (an audio interface or the desk's
+  USB out shows up as an input device; BlackHole is only needed for routing between
+  apps). Untested so far.
+
 ## Layout
 
 ```
