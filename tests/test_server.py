@@ -61,3 +61,15 @@ def test_timestamps_logged_and_exported(client, tmp_path):
     assert client.get("/api/log.txt").text == "12:34 Romans 8:28\n"
     assert "Romans 8:28" in client.get("/api/log.csv").text
     assert list((tmp_path / "logs").glob("*.json"))
+
+
+def test_live_transcript_exports(client):
+    server.hub.log.start()
+    client.post("/api/inject", json={"text": "Good morning. Turn to Romans 8:28 with me."})
+    txt = client.get("/api/transcript.txt").text
+    assert txt.startswith("Service transcript")
+    assert "[00:00] Good morning. Turn to Romans 8:28 with me. [Romans 8:28]" in txt
+    assert "Good morning" in client.get("/api/transcript.srt").text
+    assert client.get("/api/transcript.vtt").text.startswith("WEBVTT")
+    jsonl = next(server.hub.log.directory.glob("*.transcript.jsonl")).read_text()
+    assert "Romans 8:28" in jsonl

@@ -18,7 +18,7 @@ function handle(m) {
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
       break;
-    case "transcript": appendTranscript(m.text); break;
+    case "transcript": appendTranscript(m.text, m.t); break;
     case "suggestions":
       const keys = new Set(m.items.map((i) => i.key));
       state.suggestions = [...m.items, ...state.suggestions.filter((s) => !keys.has(s.key))].slice(0, 30);
@@ -41,9 +41,16 @@ function handle(m) {
   }
 }
 
-function appendTranscript(text) {
+let lastMark = -Infinity;
+function appendTranscript(text, at) {
   const t = $("transcript");
   t.querySelectorAll(".new").forEach((n) => n.classList.remove("new"));
+  if (at != null && at - lastMark >= 60) {  // a time marker about once a minute
+    lastMark = at;
+    const mark = document.createElement("span");
+    mark.className = "tmark"; mark.textContent = fmt(at);
+    t.appendChild(mark);
+  }
   const span = document.createElement("span");
   span.className = "new"; span.textContent = " " + text;
   t.appendChild(span);
@@ -157,7 +164,7 @@ function flash(el) { el.style.borderColor = "var(--live)"; setTimeout(() => (el.
 $("listen").onclick = () => send({ type: state.listening ? "stop" : "start" });
 $("reset").onclick = () => {
   if (state.log.length && !confirm("Start a new service? This clears the transcript, suggestions and log (the old log stays saved in data/logs).")) return;
-  selected = null; state.log = []; $("transcript").textContent = ""; send({ type:"reset" }); };
+  selected = null; state.log = []; lastMark = -Infinity; $("transcript").textContent = ""; send({ type:"reset" }); };
 $("send").onclick = sendLive;
 $("clear").onclick = () => send({ type:"clear" });
 $("nudge-back").onclick = () => selected && send({ type:"nudge", item:selected, delta:-1 });

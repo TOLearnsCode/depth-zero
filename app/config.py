@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     whisper_model: str = "mlx-community/whisper-large-v3-turbo"
     whisper_language: str = "en"
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
+    # Primes Whisper's vocabulary/style (Bible names, punctuation). Keep it short, and
+    # never put verse references in it: Whisper sometimes echoes the prompt during
+    # silence, which would be detected as a scripture.
+    whisper_prompt: str = (
+        "A church sermon with Bible readings. Abraham, Isaac, Jacob, Nebuchadnezzar, "
+        "Melchizedek, Nicodemus, Gethsemane, Pharisees, Philippians, Thessalonians, Hallelujah."
+    )
 
     # --- detection ---
     transcript_context_seconds: float = 30.0

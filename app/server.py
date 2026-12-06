@@ -98,10 +98,11 @@ class Hub:
         """Called from the worker thread (or /api/inject) with new transcript words."""
         if not new_text:
             return
-        self.transcript.extend(new_text.split())
-        self.from_thread(self.to_operators({"type": "transcript", "text": new_text}))
         now = time.time()
-        self.log.ensure_started(now)
+        self.transcript.extend(new_text.split())
+        seg = self.log.add_text(new_text, now)
+        self.from_thread(self.to_operators({"type": "transcript", "text": new_text,
+                                            "t": seg.end if seg else None}))
         suggestions = self.detector.feed(new_text, now=now)
         if not suggestions:
             return
@@ -143,7 +144,8 @@ class Hub:
                     self.from_thread(self.to_operators({"type": "level", "rms": self._audio.level}))
                 if not settings.fake_transcriber and rms(window) < settings.silence_rms:
                     continue
-                prompt = " ".join(list(self.transcript)[-30:])
+                recent = " ".join(list(self.transcript)[-30:])
+                prompt = f"{settings.whisper_prompt} {recent}".strip()
                 words = transcriber.transcribe(window, prompt=prompt).split()
                 new = merge_overlap(prev, words)
                 prev = (prev + new)[-60:]
@@ -281,6 +283,25 @@ def api_log_csv():
 def api_log_txt(live_only: bool = False):
     """'MM:SS Reference' lines (YouTube chapters / sermon notes)."""
     return PlainTextResponse(hub.log.to_chapters(live_only))
+
+
+@app.get("/api/transcript.txt")
+def api_transcript_txt(timestamps: bool = True, download: bool = False):
+    """Live transcript in paragraphs with [MM:SS] markers and [scripture] tags."""
+    headers = {"Content-Disposition": 'attachment; filename="transcript.txt"'} if download else {}
+    return PlainTextResponse(hub.log.transcript_text(timestamps), headers=headers)
+
+
+@app.get("/api/transcript.srt")
+def api_transcript_srt():
+    return PlainTextResponse(hub.log.transcript_srt(), headers={
+        "Content-Disposition": 'attachment; filename="transcript.srt"'})
+
+
+@app.get("/api/transcript.vtt")
+def api_transcript_vtt():
+    return PlainTextResponse(hub.log.transcript_vtt(), media_type="text/vtt", headers={
+        "Content-Disposition": 'attachment; filename="transcript.vtt"'})
 
 
 @app.get("/api/devices")

@@ -2,7 +2,8 @@
 
 Times are stored both as wall-clock (ISO) and as elapsed seconds since the service
 started, so the log lines up with a recording / livestream (e.g. YouTube chapters).
-Each session is saved to data/logs/<start time>.json after every change.
+Each session is saved to data/logs/<start time>.json after every change, and the
+live transcript is appended to data/logs/<start time>.transcript.jsonl as it arrives.
 """
 from __future__ import annotations
 
@@ -14,14 +15,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .transcript import Marker, Segment, fmt_elapsed, to_srt, to_text, to_vtt
+
 MERGE_WINDOW = 60.0  # repeat mentions of the same verse within this many seconds update one entry
-
-
-def fmt_elapsed(seconds: float) -> str:
-    s = max(0, int(seconds))
-    h, rem = divmod(s, 3600)
-    m, s = divmod(rem, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
 @dataclass
@@ -54,6 +50,7 @@ class ServiceLog:
     def __init__(self, directory: Path | None = None):
         self.directory = directory
         self.entries: list[LogEntry] = []
+        self.segments: list[Segment] = []
         self.started_at: float | None = None
         self._next_id = 1
 
@@ -62,6 +59,7 @@ class ServiceLog:
     def start(self, now: float | None = None) -> None:
         """Begin a new service (clears the log)."""
         self.entries.clear()
+        self.segments.clear()
         self._next_id = 1
         self.started_at = time.time() if now is None else now
 
@@ -80,6 +78,40 @@ class ServiceLog:
             if e.key == key and elapsed - (e.mentions[-1] if e.mentions else e.elapsed) <= MERGE_WINDOW:
                 return e
         return None
+
+    def add_text(self, text: str, now: float | None = None, max_len: float = 8.0) -> Segment | None:
+        """Record newly transcribed words. The segment runs from the end of the
+        previous one (capped at `max_len` seconds, e.g. after a silence) to now."""
+        text = text.strip()
+        if not text:
+            return None
+        now = time.time() if now is None else now
+        self.ensure_started(now)
+        end = round(self.elapsed(now), 2)
+        prev_end = self.segments[-1].end if self.segments else 0.0
+        seg = Segment(max(prev_end, end - max_len, 0.0), end, text)
+        self.segments.append(seg)
+        path = self._path(".transcript.jsonl")
+        if path:
+            with path.open("a") as f:
+                f.write(json.dumps(seg.to_dict()) + "\n")
+        return seg
+
+    def markers(self) -> list[Marker]:
+        return [Marker(t, e.reference) for e in self.entries for t in e.mentions]
+
+    def transcript_text(self, timestamps: bool = True) -> str:
+        title = None
+        if self.started_at is not None:
+            title = "Service transcript — " + datetime.fromtimestamp(self.started_at).strftime(
+                "%A %d %B %Y, %H:%M")
+        return to_text(self.segments, self.markers(), timestamps=timestamps, title=title)
+
+    def transcript_srt(self) -> str:
+        return to_srt(self.segments)
+
+    def transcript_vtt(self) -> str:
+        return to_vtt(self.segments)
 
     def mention(self, item: dict, now: float | None = None) -> LogEntry:
         """Record a detected scripture (a Suggestion dict)."""
@@ -151,11 +183,17 @@ class ServiceLog:
             lines.append(f"{fmt_elapsed(t)} {e.reference}")
         return "\n".join(lines) + ("\n" if lines else "")
 
-    def save(self) -> None:
+    def _path(self, suffix: str) -> Path | None:
         if not self.directory or self.started_at is None:
-            return
+            return None
         self.directory.mkdir(parents=True, exist_ok=True)
-        name = datetime.fromtimestamp(self.started_at).strftime("%Y-%m-%d_%H%M%S") + ".json"
+        stamp = datetime.fromtimestamp(self.started_at).strftime("%Y-%m-%d_%H%M%S")
+        return self.directory / f"{stamp}{suffix}"
+
+    def save(self) -> None:
+        path = self._path(".json")
+        if not path:
+            return
         data = {"started_at": datetime.fromtimestamp(self.started_at).isoformat(timespec="seconds"),
                 "entries": self.to_list()}
-        (self.directory / name).write_text(json.dumps(data, indent=1))
+        path.write_text(json.dumps(data, indent=1))

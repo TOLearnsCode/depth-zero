@@ -1,7 +1,7 @@
 """Score the detector on labelled service transcripts and sweep the threshold.
 
 Inputs, per service:
-  * a transcript JSONL from transcribe_file.py   ({"t": seconds, "text": "..."})
+  * a transcript JSONL from `transcribe_file.py --live-sim` ({"t": seconds, "text": "..."})
   * a labels CSV with the verses that *should* have been shown:
         time_seconds,reference
         754,John 3:16

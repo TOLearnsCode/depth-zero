@@ -48,13 +48,17 @@ app/
   semantic.py      bge-small embeddings + FAISS paraphrase search
   detector.py      combines the three signals into ranked candidates with confidence
   propresenter.py  ProPresenter 7 API client
-  service_log.py   timestamped log of every scripture mentioned / sent live (data/logs/)
+  service_log.py   timestamped log of every scripture mentioned / sent live, plus the
+                   live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
+  transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
+  offline.py       post-service whole-file Whisper pass + scripture detection + exports
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
   static/          operator.html, display.html, js, css
 scripts/
   build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
   build_index.py     embed every verse and write the FAISS index
-  transcribe_file.py run a recording through Whisper and save a transcript
+  transcribe_file.py post-service transcript of a recording (txt/srt/vtt/scriptures);
+                     --live-sim reproduces the live windows for evaluate.py
   evaluate.py        score detector against labelled transcripts, sweep thresholds
 tests/               pytest; no Mac, no model downloads needed
 ```
@@ -77,6 +81,9 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    time since the service started (clock starts on first Start listening or
    first detection; "New service" restarts it). Export: `/api/log`,
    `/api/log.csv`, `/api/log.txt` (MM:SS lines, `?live_only=true`).
+-> the live transcript is saved too: `/api/transcript.txt|.srt|.vtt`. For a clean
+   transcript, run `scripts/transcribe_file.py` on the recording after the service
+   (one whole-file Whisper pass; better punctuation and accuracy than live windows).
 
 ## Conventions
 
@@ -85,6 +92,8 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
   imported lazily inside functions so tests and the server run without them.
 - Keep the front end dependency-free; no bundler.
 - Tests: `pytest -q`. Add a test with every detector change. Do not lower tests to pass.
+- Never put verse references in `whisper_prompt`: Whisper can echo the prompt on
+  silence, which would be detected as a scripture.
 - Thresholds live in `app/config.py`; tune them with `scripts/evaluate.py`, not by hand-editing code.
 
 ## Run (on the Mac)

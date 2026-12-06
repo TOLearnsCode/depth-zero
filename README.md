@@ -40,6 +40,35 @@ appears under the transcript, and each session is saved to `data/logs/`. To expo
 
 Click **New service** before each service to reset the clock.
 
+### Transcripts
+
+**During the service**, everything that is heard is saved to `data/logs/` and can be
+downloaded from the links above the transcript panel:
+
+- **Text:** paragraphs with `[MM:SS]` markers and `[John 3:16]` tags where scriptures came up
+- **SRT / VTT:** subtitle files
+
+The live text is assembled from short clips, so expect some rough punctuation where the
+clips join.
+
+**After the service**, for a clean transcript, run Whisper once over the whole recording:
+
+```bash
+python scripts/transcribe_file.py recordings/2026-11-29.m4a --semantic
+```
+
+This writes the following files next to the recording:
+
+| File | Contents |
+|---|---|
+| `.txt` | Paragraphs with timestamps and scripture tags |
+| `.plain.txt` | The same text without timestamps or tags |
+| `.srt` / `.vtt` | Subtitles for YouTube, Facebook or Vimeo |
+| `.scriptures.txt` | `MM:SS Reference` lines, ready to paste as YouTube chapters |
+| `.scriptures.csv` | Every scripture with its times and confidence |
+
+On an M4, an hour-long sermon takes a few minutes.
+
 ### Feeding audio from the desk
 
 Install [BlackHole](https://existential.audio/blackhole/), route the desk/aux feed to it,
@@ -66,9 +95,9 @@ it were spoken.
 ### Tuning on real services
 
 ```bash
-python scripts/transcribe_file.py recordings/2026-11-29.m4a          # -> .transcript.jsonl
+python scripts/transcribe_file.py recordings/2026-11-29.m4a --live-sim   # -> .live.transcript.jsonl
 # write recordings/2026-11-29.labels.csv:  time_seconds,reference
-python scripts/evaluate.py recordings/2026-11-29.transcript.jsonl recordings/2026-11-29.labels.csv --semantic
+python scripts/evaluate.py recordings/2026-11-29.live.transcript.jsonl recordings/2026-11-29.labels.csv --semantic
 ```
 
 The script prints precision, recall and latency for each threshold and recommends a value for

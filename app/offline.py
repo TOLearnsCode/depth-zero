@@ -1,0 +1,80 @@
+"""Post-service transcription: run Whisper once over the whole recording (better
+punctuation and accuracy than the live 6-second windows), then find the scriptures
+in the finished transcript and write text / subtitle / scripture-timestamp files."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Iterable
+
+from .detector import Detector
+from .service_log import ServiceLog
+from .transcript import Segment, to_srt, to_text, to_vtt
+from .transcribe import _HALLUCINATIONS
+
+
+def transcribe_full(path: str | Path, model: str, language: str = "en",
+                    prompt: str = "") -> list[Segment]:
+    """Whole-file MLX Whisper transcription (Apple Silicon only)."""
+    import mlx_whisper  # lazy
+
+    result = mlx_whisper.transcribe(
+        str(path), path_or_hf_repo=model, language=language,
+        initial_prompt=prompt or None, condition_on_previous_text=True, verbose=None,
+    )
+    return clean_segments(
+        Segment(float(s["start"]), float(s["end"]), s["text"].strip())
+        for s in result.get("segments", [])
+        if s.get("no_speech_prob", 0) < 0.8
+    )
+
+
+def clean_segments(segments: Iterable[Segment]) -> list[Segment]:
+    """Drop empty segments, Whisper's stock hallucinations, and repetition loops
+    (the same line over and over, which Whisper can do during music)."""
+    out: list[Segment] = []
+    for s in segments:
+        text = re.sub(r"\s+", " ", s.text).strip()
+        if not text or _HALLUCINATIONS.match(text):
+            continue
+        if len(out) >= 1 and text.lower() == out[-1].text.lower():
+            out[-1].end = s.end  # extend instead of repeating
+            continue
+        out.append(Segment(s.start, s.end, text))
+    return out
+
+
+def find_scriptures(segments: list[Segment], detector: Detector) -> ServiceLog:
+    """Run the detector over a finished transcript; returns a ServiceLog (clock at 0 =
+    start of the recording) holding the scripture mentions and the segments."""
+    detector.reset()
+    log = ServiceLog(None)
+    log.start(now=0.0)
+    for seg in segments:
+        for s in detector.feed(seg.text, now=seg.end):
+            item = s.to_dict()
+            log.mention(item, now=seg.start)
+    log.segments = list(segments)
+    return log
+
+
+def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list[Path]:
+    """Write <base>.txt/.srt/.vtt/.scriptures.txt/.scriptures.csv/.transcript.jsonl."""
+    files = {
+        ".txt": to_text(log.segments, log.markers(), title=title),
+        ".plain.txt": to_text(log.segments, timestamps=False, title=title),
+        ".srt": to_srt(log.segments),
+        ".vtt": to_vtt(log.segments),
+        ".scriptures.txt": log.to_chapters(),
+        ".scriptures.csv": log.to_csv(),
+        # same shape as the live pipeline's output, for scripts/evaluate.py
+        ".transcript.jsonl": "".join(
+            json.dumps({"t": round(s.end, 2), "text": s.text}) + "\n" for s in log.segments),
+    }
+    written = []
+    for suffix, content in files.items():
+        p = base.parent / (base.name + suffix)
+        p.write_text(content)
+        written.append(p)
+    return written

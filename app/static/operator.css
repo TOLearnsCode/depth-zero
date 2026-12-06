@@ -62,3 +62,5 @@ input { flex:1; background:var(--panel); color:var(--text); border:1px solid var
 .log .live-tag { font-size:11px; color:var(--live); border:1px solid var(--live); border-radius:99px; padding:0 7px; }
 .log .empty { padding:10px 12px; color:var(--muted); font-style:italic; }
 .sugg .when { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.transcript .tmark { display:inline-block; font-size:11px; color:var(--muted); background:#252c36;
+                     border-radius:4px; padding:0 5px; margin:0 3px; font-variant-numeric:tabular-nums; }
