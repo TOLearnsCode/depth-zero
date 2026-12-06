@@ -46,6 +46,10 @@ Mac with real audio. Step 7 needs real recordings.
   apps). Untested so far.
 - **Translation:** the pastor preaches from the KJV, which is the default and public
   domain, so exact quote matching is the primary signal and no licence is needed.
+- **Preaching style:** a mix. Sometimes the reference is announced ("in Romans 9:8"),
+  sometimes a verse is quoted or paraphrased with no reference at all. So all three
+  signals matter; paraphrase matching stays on but with a high threshold (tune with
+  real recordings) so the panel stays uncluttered.
 
 ## Layout
 
