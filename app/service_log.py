@@ -100,12 +100,14 @@ class ServiceLog:
     def markers(self) -> list[Marker]:
         return [Marker(t, e.reference) for e in self.entries for t in e.mentions]
 
+    def title(self) -> str | None:
+        if self.started_at is None:
+            return None
+        return "Service transcript — " + datetime.fromtimestamp(self.started_at).strftime(
+            "%A %d %B %Y, %H:%M")
+
     def transcript_text(self, timestamps: bool = True) -> str:
-        title = None
-        if self.started_at is not None:
-            title = "Service transcript — " + datetime.fromtimestamp(self.started_at).strftime(
-                "%A %d %B %Y, %H:%M")
-        return to_text(self.segments, self.markers(), timestamps=timestamps, title=title)
+        return to_text(self.segments, self.markers(), timestamps=timestamps, title=self.title())
 
     def transcript_srt(self) -> str:
         return to_srt(self.segments)
@@ -182,6 +184,10 @@ class ServiceLog:
             t = e.live_at[0] if live_only else e.elapsed
             lines.append(f"{fmt_elapsed(t)} {e.reference}")
         return "\n".join(lines) + ("\n" if lines else "")
+
+    def path(self, suffix: str) -> Path | None:
+        """data/logs/<start time><suffix> for this service (None without a directory)."""
+        return self._path(suffix)
 
     def _path(self, suffix: str) -> Path | None:
         if not self.directory or self.started_at is None:

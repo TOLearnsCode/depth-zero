@@ -23,7 +23,9 @@ from pydantic import BaseModel
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
+from .offline import FINAL_SUFFIXES, post_service
 from .quotes import QuoteMatcher
+from .recorder import WavRecorder
 from .service_log import ServiceLog, fmt_elapsed
 from .transcribe import FakeTranscriber, merge_overlap
 
@@ -51,6 +53,14 @@ class Hub:
         self._stop = threading.Event()
         self._audio = None
         self.log = ServiceLog(settings.log_dir)
+        self.recorder: WavRecorder | None = None
+        self.last_recording: Path | None = None
+        # post-service transcription: state idle|running|done|error
+        self.post: dict = {"state": "idle", "files": {}, "error": None, "service": None}
+        self.post_transcribe = None  # override (tests); default MLX Whisper whole-file
+        self._post_lock = threading.Lock()
+        self._post_queue: list[tuple[Path, Path, str | None]] = []
+        self._post_thread: threading.Thread | None = None
 
     # ---------------------------------------------------------------- sending
 
@@ -71,8 +81,10 @@ class Hub:
         await self._send(self.displays, msg)
 
     def from_thread(self, coro) -> None:
-        if self.loop:
+        if self.loop and not self.loop.is_closed():
             asyncio.run_coroutine_threadsafe(coro, self.loop)
+        else:
+            coro.close()  # no server loop (tests / shutdown): drop the message
 
     def state(self) -> dict:
         return {
@@ -85,7 +97,13 @@ class Hub:
             "threshold": settings.auto_suggest_threshold,
             "log": self.log.to_list(),
             "started_at": self.log.started_at,
+            "post": self.post_public(),
+            "recording": bool(self.recorder or self.last_recording),
         }
+
+    def post_public(self) -> dict:
+        return {"state": self.post["state"], "error": self.post["error"],
+                "service": self.post["service"], "files": sorted(self.post["files"])}
 
     def _log_update(self, entries) -> None:
         msg = {"type": "log", "entries": [e.to_dict() for e in entries],
@@ -131,8 +149,10 @@ class Hub:
                 from .transcribe import MLXWhisperTranscriber
 
                 transcriber = MLXWhisperTranscriber(settings.whisper_model, settings.whisper_language)
+                self.open_recorder()
                 self._audio = AudioWindows(settings.audio_device, settings.sample_rate,
-                                           settings.window_seconds, settings.hop_seconds)
+                                           settings.window_seconds, settings.hop_seconds,
+                                           sink=self._record)
                 windows = iter(self._audio)
             prev: list[str] = []
             last_level = 0.0
@@ -155,12 +175,90 @@ class Hub:
             self.status["error"] = f"{type(e).__name__}: {e}"
         finally:
             self.listening = False
+            self.close_recorder(transcribe=True)
             self.from_thread(self.to_operators(self.state()))
 
     def _fake_windows(self):
         while not self._stop.is_set():
             time.sleep(settings.hop_seconds * 2)
             yield np.zeros(10, dtype=np.float32)
+
+    # -------------------------------------------------------------- recording
+
+    def _record(self, block) -> None:  # audio thread
+        r = self.recorder
+        if r:
+            r.write(block)
+
+    def open_recorder(self) -> None:
+        """Open (or reopen, after a stop) this service's WAV, padded with silence so
+        file position == service clock."""
+        path = self.log.path(".wav")
+        if not settings.record_audio or path is None:
+            return
+        if self.recorder is None or self.recorder.path != path:
+            self.recorder = WavRecorder(path, settings.sample_rate)
+        else:
+            self.recorder.open()
+        padded = self.recorder.pad_to(self.log.elapsed())
+        if padded > 1:
+            log.info("recording: %.0f s of silence for the gap since the clock started", padded)
+
+    def close_recorder(self, transcribe: bool) -> None:
+        r, self.recorder = self.recorder, None
+        if not r:
+            return
+        r.close()
+        self.last_recording = r.path
+        if transcribe and settings.post_transcribe and r.frames > settings.sample_rate:
+            base = r.path.with_suffix("")
+            self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title())
+
+    # ----------------------------------------------------- post-service pass
+
+    def queue_post(self, wav: Path, base: Path, title: str | None = None) -> None:
+        """Transcribe the whole recording in the background. Stopping again later
+        re-runs it on the longer file (outputs are overwritten)."""
+        with self._post_lock:
+            self._post_queue = [q for q in self._post_queue if q[0] != wav] + [(wav, base, title)]
+            if self._post_thread and self._post_thread.is_alive():
+                return
+            self._post_thread = threading.Thread(target=self._post_worker, daemon=True,
+                                                 name="post-service")
+            self._post_thread.start()
+
+    def _post_worker(self) -> None:
+        while True:
+            with self._post_lock:
+                if not self._post_queue:
+                    return
+                wav, base, title = self._post_queue.pop(0)
+            self.post = {"state": "running", "files": {}, "error": None, "service": wav.stem}
+            self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
+            try:
+                files = post_service(wav, base, self.detector.fresh(), self.post_transcribe, title)
+                self.post = {"state": "done", "files": files, "error": None, "service": wav.stem}
+                log.info("post-service transcript written: %s.*", base)
+            except ImportError as e:
+                self.post = {"state": "error", "files": {}, "service": wav.stem,
+                             "error": f"Needs the Mac (mlx-whisper): {e}"}
+            except Exception as e:  # noqa: BLE001
+                log.exception("post-service transcription failed")
+                self.post = {"state": "error", "files": {}, "service": wav.stem,
+                             "error": f"{type(e).__name__}: {e}"}
+            self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
+
+    def new_service(self) -> None:
+        """'New service': finish the old recording (and transcribe it), restart the clock."""
+        listening = self.listening
+        self.close_recorder(transcribe=True)
+        self.detector.reset()
+        self.suggestions.clear()
+        self.transcript.clear()
+        self.log.start()
+        self.last_recording = None
+        if listening and not settings.fake_transcriber:
+            self.open_recorder()
 
     def start(self) -> None:
         if self.listening:
@@ -304,6 +402,26 @@ def api_transcript_vtt():
         "Content-Disposition": 'attachment; filename="transcript.vtt"'})
 
 
+@app.get("/api/final/{name}")
+def api_final(name: str):
+    """Post-service files: txt, plain.txt, srt, vtt, scriptures.txt, scriptures.csv."""
+    suffix = "." + name
+    path = hub.post["files"].get(suffix) if suffix in FINAL_SUFFIXES else None
+    if not path or not Path(path).exists():
+        return PlainTextResponse("Not ready yet", status_code=404)
+    media = "text/csv" if name.endswith("csv") else "text/vtt" if name == "vtt" else "text/plain"
+    return FileResponse(path, media_type=media, filename=Path(path).name,
+                        content_disposition_type="inline" if name.endswith("txt") else "attachment")
+
+
+@app.get("/api/recording.wav")
+def api_recording():
+    path = hub.recorder.path if hub.recorder else hub.last_recording
+    if not path or not Path(path).exists():
+        return PlainTextResponse("No recording", status_code=404)
+    return FileResponse(path, media_type="audio/wav", filename=Path(path).name)
+
+
 @app.get("/api/devices")
 def api_devices():
     from .audio import list_input_devices
@@ -352,10 +470,7 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
         await asyncio.to_thread(hub.handle_text, msg.get("text", ""))
         return
     elif t == "reset":  # new service: clears everything and restarts the log clock
-        hub.detector.reset()
-        hub.suggestions.clear()
-        hub.transcript.clear()
-        hub.log.start()
+        hub.new_service()
     await hub.to_operators(hub.state())
 
 

@@ -43,7 +43,7 @@ class AudioWindows:
     """Thread-safe capture; iterate to get windows. Call stop() from another thread."""
 
     def __init__(self, device: str | int | None = None, sample_rate: int = 16_000,
-                 window: float = 6.0, hop: float = 1.5):
+                 window: float = 6.0, hop: float = 1.5, sink=None):
         self.device = _resolve_device(device)
         self.sr = sample_rate
         self.window_n = int(window * sample_rate)
@@ -51,6 +51,7 @@ class AudioWindows:
         self._q: queue.Queue[np.ndarray] = queue.Queue()
         self._stop = threading.Event()
         self.level = 0.0  # last block RMS, for the operator's meter
+        self.sink = sink  # called with every captured block (e.g. WavRecorder.write)
 
     def _callback(self, indata, frames, time_info, status):  # sounddevice thread
         mono = indata.mean(axis=1) if indata.ndim > 1 else indata
@@ -73,6 +74,8 @@ class AudioWindows:
                     block = self._q.get(timeout=0.5)
                 except queue.Empty:
                     continue
+                if self.sink:
+                    self.sink(block)
                 buf = np.concatenate([buf, block])[-self.window_n:]
                 since_last += len(block)
                 if since_last >= self.hop_n and len(buf) >= self.hop_n * 2:

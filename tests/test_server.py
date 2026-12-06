@@ -73,3 +73,14 @@ def test_live_transcript_exports(client):
     assert client.get("/api/transcript.vtt").text.startswith("WEBVTT")
     jsonl = next(server.hub.log.directory.glob("*.transcript.jsonl")).read_text()
     assert "Romans 8:28" in jsonl
+
+
+def test_final_transcript_endpoints(client, tmp_path):
+    assert client.get("/api/final/txt").status_code == 404
+    f = tmp_path / "x.final.txt"
+    f.write_text("[00:00] Hello")
+    server.hub.post = {"state": "done", "files": {".txt": f}, "error": None, "service": "x"}
+    assert client.get("/api/final/txt").text == "[00:00] Hello"
+    assert client.get("/api/final/..%2Fsecret").status_code == 404
+    assert client.get("/api/state").json()["post"]["state"] == "done"
+    server.hub.post = {"state": "idle", "files": {}, "error": None, "service": None}

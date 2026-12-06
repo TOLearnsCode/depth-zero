@@ -78,3 +78,23 @@ def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list
         p.write_text(content)
         written.append(p)
     return written
+
+
+FINAL_SUFFIXES = (".txt", ".plain.txt", ".srt", ".vtt", ".scriptures.txt", ".scriptures.csv")
+
+
+def post_service(wav: Path, base: Path, detector: Detector, transcribe=None,
+                 title: str | None = None) -> dict[str, Path]:
+    """Whole-recording pass after the service: transcribe `wav`, find the scriptures,
+    write <base>.txt/.srt/... Returns {suffix: path}. `transcribe(path) -> segments`
+    defaults to MLX Whisper with the app's settings."""
+    if transcribe is None:
+        from .config import settings
+
+        def transcribe(p):
+            return transcribe_full(p, settings.whisper_model, settings.whisper_language,
+                                   settings.whisper_prompt)
+    segments = transcribe(wav)
+    log = find_scriptures(segments, detector)
+    written = write_outputs(log, base, title)
+    return {p.name[len(base.name):]: p for p in written}

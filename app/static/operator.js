@@ -17,6 +17,7 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
+      renderPost(m.post);
       break;
     case "transcript": appendTranscript(m.text, m.t); break;
     case "suggestions":
@@ -37,6 +38,7 @@ function handle(m) {
       renderLog();
       break;
     }
+    case "post": renderPost(m.post); break;
     case "level": $("level").style.width = Math.min(100, m.rms * 1500) + "%"; break;
   }
 }
@@ -150,6 +152,17 @@ function renderStatus(st) {
   else setChip("chip-pp", pp.connected, pp.connected ? "ProPresenter" : "ProPresenter ✕");
   $("chip-pp").title = pp.error || "";
   $("error").hidden = !st.error; $("error").textContent = st.error || "";
+}
+
+function renderPost(p) {
+  const c = $("chip-post");
+  if (!p || p.state === "idle") { c.hidden = true; $("final").hidden = true; return; }
+  c.hidden = false;
+  if (p.state === "running") { c.className = "chip"; c.textContent = "Writing final transcript…";
+    c.title = "Transcribing the whole recording. A few minutes per hour of audio."; }
+  else if (p.state === "done") { setChip("chip-post", true, "Final transcript ready"); c.title = ""; }
+  else { setChip("chip-post", false, "Final transcript failed"); c.title = p.error || ""; }
+  $("final").hidden = p.state !== "done";
 }
 
 function renderListening() {

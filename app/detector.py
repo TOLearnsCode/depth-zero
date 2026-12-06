@@ -66,6 +66,16 @@ class Detector:
         self._last_emitted: dict[str, tuple[float, float]] = {}  # key -> (time, conf)
         self._context_chapter: tuple[int, int, float] | None = None  # book, chapter, when
 
+    def fresh(self) -> "Detector":
+        """A new detector with the same Bible/matchers/settings and empty state (for
+        the post-service pass, so it doesn't disturb the live one)."""
+        return Detector(self.bible, self.quotes, self.semantic,
+                        suggest_threshold=self.suggest_threshold, cooldown=self.cooldown,
+                        quote_context_words=self.quote_context_words,
+                        reference_context_words=self.reference_context_words,
+                        semantic_context_words=self.semantic_context_words,
+                        semantic_top_k=self.semantic_top_k)
+
     def reset(self) -> None:
         self.spotter.reset()
         self.recent_words.clear()

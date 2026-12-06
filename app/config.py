@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     window_seconds: float = 6.0
     hop_seconds: float = 1.5
     silence_rms: float = 0.004  # windows quieter than this are skipped
+    record_audio: bool = True  # save the feed to data/logs/<start>.wav
+    post_transcribe: bool = True  # after Stop, whole-recording transcript into <start>.final.*
 
     # --- speech to text ---
     whisper_model: str = "mlx-community/whisper-large-v3-turbo"

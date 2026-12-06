@@ -39,8 +39,12 @@ Mac with real audio. Step 7 needs real recordings.
 - **Operator:** whoever is on the desk that Sunday, so the panel must stay simple for
   a non-technical volunteer. For now the owner runs it to prove it works. Verses
   wait for a click on **Send live**; no auto-live by default.
-- **Recording:** services are recorded, not livestreamed (for now). Transcripts and
-  scripture timestamps are mainly for after the service.
+- **Recording:** services are recorded, not livestreamed (for now), audio only, and the
+  point of the recording is the transcript. So the app records the desk feed itself
+  (`data/logs/<start>.wav`, aligned to the service clock, silence-padded across
+  stop/restart) and, on Stop or New service, transcribes the whole file in the
+  background into `<start>.final.txt/.srt/.vtt/.scriptures.txt`. The operator only
+  presses Start and Stop. No video, so no sync offset needed.
 - **Audio:** a feed from the desk goes into the Mac (an audio interface or the desk's
   USB out shows up as an input device; BlackHole is only needed for routing between
   apps). Untested so far.
@@ -65,10 +69,12 @@ app/
   semantic.py      bge-small embeddings + FAISS paraphrase search
   detector.py      combines the three signals into ranked candidates with confidence
   propresenter.py  ProPresenter 7 API client
+  recorder.py      WAV recorder for the desk feed (header patched as it goes; crash-safe)
   service_log.py   timestamped log of every scripture mentioned / sent live, plus the
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
   transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
+                   (`post_service()` runs automatically after Stop)
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
   static/          operator.html, display.html, js, css
 scripts/
@@ -98,9 +104,11 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    time since the service started (clock starts on first Start listening or
    first detection; "New service" restarts it). Export: `/api/log`,
    `/api/log.csv`, `/api/log.txt` (MM:SS lines, `?live_only=true`).
--> the live transcript is saved too: `/api/transcript.txt|.srt|.vtt`. For a clean
-   transcript, run `scripts/transcribe_file.py` on the recording after the service
-   (one whole-file Whisper pass; better punctuation and accuracy than live windows).
+-> the live transcript is saved too: `/api/transcript.txt|.srt|.vtt`.
+-> the feed is recorded to `data/logs/<start>.wav`; after Stop the whole recording is
+   transcribed in the background (better punctuation and accuracy than live windows):
+   `/api/final/txt|plain.txt|srt|vtt|scriptures.txt|scriptures.csv`, `/api/recording.wav`.
+   `scripts/transcribe_file.py` does the same for any other recording.
 
 ## Conventions
 

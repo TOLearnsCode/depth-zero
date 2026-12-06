@@ -15,6 +15,7 @@
   <span id="chip-semantic" class="chip">Paraphrase</span>
   <span id="chip-pp" class="chip">ProPresenter</span>
   <span id="chip-conn" class="chip bad">Disconnected</span>
+  <span id="chip-post" class="chip" hidden></span>
   <span class="spacer"></span>
   <a href="/display" target="_blank" class="btn ghost">Open display ↗</a>
   <button id="reset" class="btn ghost" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">New service</button>
@@ -30,6 +31,15 @@
       <a href="/api/transcript.vtt" title="Subtitles (WebVTT)">VTT</a>
     </h2>
     <div id="transcript" class="transcript"></div>
+    <p id="final" class="final" hidden>
+      <b>Final transcript</b> (whole recording, more accurate):
+      <a href="/api/final/txt" target="_blank">Text</a>
+      <a href="/api/final/plain.txt" target="_blank" title="No timestamps or scripture tags">Plain</a>
+      <a href="/api/final/srt">SRT</a>
+      <a href="/api/final/vtt">VTT</a>
+      <a href="/api/final/scriptures.txt" target="_blank">Scriptures</a>
+      <a href="/api/recording.wav">Audio</a>
+    </p>
     <h2 class="log-head">Service log
       <span class="spacer"></span>
       <a href="/api/log.txt" target="_blank" title="MM:SS Reference lines (YouTube chapters / sermon notes)">Timestamps</a>

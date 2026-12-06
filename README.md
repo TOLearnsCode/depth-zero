@@ -51,13 +51,24 @@ downloaded from the links above the transcript panel:
 The live text is assembled from short clips, so expect some rough punctuation where the
 clips join.
 
-**After the service**, for a clean transcript, run Whisper once over the whole recording:
+**After the service** you get a clean transcript automatically. The app records the
+desk feed it is listening to (`data/logs/<start>.wav`, about 115 MB an hour). When you
+press **Stop** or **New service**, it runs Whisper once over the whole recording in the
+background. The header shows *Writing final transcript…* and then *Final transcript
+ready*, and links appear under the transcript panel.
+
+The recording always lines up with the service clock. If you stop and start again
+mid-service, the gap is filled with silence, so the timestamps still match. Stopping
+again later re-runs the transcription on the longer recording.
+
+To turn these off, set `SCRIPTURE_RECORD_AUDIO=false` or `SCRIPTURE_POST_TRANSCRIBE=false`.
+To transcribe any other recording, run:
 
 ```bash
 python scripts/transcribe_file.py recordings/2026-11-29.m4a --semantic
 ```
 
-This writes the following files next to the recording:
+Either way, these files are written (from the app, as `<start>.final.*` in `data/logs/`):
 
 | File | Contents |
 |---|---|
