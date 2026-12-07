@@ -52,6 +52,7 @@ class AudioWindows:
         self._stop = threading.Event()
         self.level = 0.0  # last block RMS, for the operator's meter
         self.sink = sink  # called with every captured block (e.g. WavRecorder.write)
+        self.skipped = 0.0  # seconds not transcribed live because the machine fell behind
 
     def _callback(self, indata, frames, time_info, status):  # sounddevice thread
         mono = indata.mean(axis=1) if indata.ndim > 1 else indata
@@ -64,33 +65,56 @@ class AudioWindows:
     def __iter__(self) -> Iterator[np.ndarray]:
         import sounddevice as sd
 
-        buf = np.zeros(0, dtype=np.float32)
-        since_last = 0
         with sd.InputStream(device=self.device, channels=1, samplerate=self.sr,
                             dtype="float32", blocksize=int(self.sr * 0.1),
                             callback=self._callback):
-            while not self._stop.is_set():
+            yield from self._windows()
+
+    def _windows(self) -> Iterator[np.ndarray]:
+        """Every hop, the latest `window` of audio. If transcribing a window took longer
+        than a hop (a slow machine), everything captured meanwhile is taken at once and
+        only the newest window is yielded: the live text skips ahead rather than falling
+        further and further behind. The sink (the recording) still gets every block."""
+        buf = np.zeros(0, dtype=np.float32)
+        since_last = 0
+        while not self._stop.is_set():
+            try:
+                blocks = [self._q.get(timeout=0.5)]
+            except queue.Empty:
+                continue
+            while True:
                 try:
-                    block = self._q.get(timeout=0.5)
+                    blocks.append(self._q.get_nowait())
                 except queue.Empty:
-                    continue
+                    break
+            for block in blocks:
                 if self.sink:
                     self.sink(block)
-                buf = np.concatenate([buf, block])[-self.window_n:]
-                since_last += len(block)
-                if since_last >= self.hop_n and len(buf) >= self.hop_n * 2:
-                    since_last = 0
-                    yield buf.copy()
+            buf = np.concatenate([buf, *blocks])[-self.window_n:]
+            since_last += sum(len(b) for b in blocks)
+            if since_last >= self.hop_n and len(buf) >= self.hop_n * 2:
+                if since_last > self.window_n:  # audio between windows never transcribed live
+                    self.skipped += (since_last - self.window_n) / self.sr
+                since_last = 0
+                yield buf.copy()
 
 
 def file_windows(path: str, sample_rate: int = 16_000, window: float = 6.0,
                  hop: float = 1.5) -> Iterator[tuple[float, np.ndarray]]:
-    """Same windowing over a recording (needs ffmpeg via mlx_whisper's loader).
-    Yields (end_time_seconds, window)."""
-    from mlx_whisper.audio import load_audio
-
-    audio = load_audio(path, sr=sample_rate)
+    """Same windowing over a recording. Yields (end_time_seconds, window)."""
+    audio = load_audio(path, sample_rate)
     w, h = int(window * sample_rate), int(hop * sample_rate)
     for end in range(h * 2, len(audio) + h, h):
         end = min(end, len(audio))
         yield end / sample_rate, audio[max(0, end - w):end]
+
+
+def load_audio(path: str, sample_rate: int = 16_000) -> np.ndarray:
+    """Any audio/video file as mono float32 (faster-whisper's decoder needs no ffmpeg;
+    mlx_whisper's needs ffmpeg installed)."""
+    try:
+        from faster_whisper.audio import decode_audio
+        return decode_audio(path, sampling_rate=sample_rate)
+    except ImportError:
+        from mlx_whisper.audio import load_audio as mlx_load
+        return np.asarray(mlx_load(path, sr=sample_rate))

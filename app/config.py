@@ -33,8 +33,19 @@ class Settings(BaseSettings):
     post_transcribe: bool = True  # after Stop, whole-recording transcript into <start>.final.*
 
     # --- speech to text ---
-    whisper_model: str = "mlx-community/whisper-large-v3-turbo"
+    # "mlx" (Apple Silicon, fastest), "faster" (faster-whisper: Intel Macs, Windows,
+    # Linux) or "auto" (mlx on Apple Silicon, faster everywhere else).
+    whisper_engine: str = "auto"
+    # Live model (must keep up with speech) and after-service model (accuracy; it can
+    # take as long as it needs). None = the engine's default, see app/transcribe.py:
+    #   mlx:    whisper-large-v3-turbo for both
+    #   faster: small.en live, large-v3-turbo after the service (same model as the M-chip
+    #           Macs, so the same accuracy, only slower). "large-v3" is the most accurate.
+    whisper_model: str | None = None
+    final_model: str | None = None
     whisper_language: str = "en"
+    # CPU threads for faster-whisper; 0 = half the cores, leaving the rest for OBS etc.
+    cpu_threads: int = 0
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
     # Primes Whisper's vocabulary/style (Bible names, punctuation). Keep it short, and
     # never put verse references in it: Whisper sometimes echoes the prompt during

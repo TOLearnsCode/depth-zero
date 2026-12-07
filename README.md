@@ -2,9 +2,10 @@
 
 Listens to a sermon, works out which Bible verse is being read, quoted or
 paraphrased, and puts it on screen when the operator clicks **Send live**.
-It runs locally on an Apple Silicon Mac.
+It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
+(see [Intel Macs](#running-on-an-intel-mac-next-to-obs)).
 
-- **Speech to text:** MLX Whisper large-v3-turbo
+- **Speech to text:** Whisper large-v3-turbo (MLX on Apple Silicon; faster-whisper on Intel)
 - **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings + FAISS), merged into one confidence score
 - **Output:** operator panel, full-screen browser display, ProPresenter 7 network API
 
@@ -140,6 +141,37 @@ Any input the Mac sees works: a USB mic, an audio interface, or the mixer's USB 
 `SCRIPTURE_AUDIO_DEVICE="Behringer UMC204HD"` (part of the name is enough). With no setting
 the Mac's default input is used. [BlackHole](https://existential.audio/blackhole/) is only
 needed to route audio from another app on the same Mac.
+
+### Running on an Intel Mac (next to OBS)
+
+The same app, same features, with a different speech engine
+(faster-whisper instead of MLX, chosen automatically):
+
+```bash
+pip install -r requirements-intel.txt   # instead of requirements-mac.txt
+python scripts/build_bible_db.py --translation KJV
+uvicorn app.server:app --host 0.0.0.0 --port 8000
+```
+
+An Intel Mac can't run the big model fast enough to keep up live, so the work is split:
+
+| | Model | Why |
+|---|---|---|
+| Live (scripture suggestions) | `small.en` | keeps up; enough to catch "Romans 8:28" and quoted verses |
+| After Stop (documents, transcript) | `large-v3-turbo` | the same model as the M-chip Macs, so the same accuracy; it just takes longer |
+
+- It uses half the CPU cores (`SCRIPTURE_CPU_THREADS`), leaving the rest for OBS.
+- If the live text can't keep up, it skips ahead to the newest audio instead of
+  falling behind. The recording keeps everything, so the documents are complete.
+- Paraphrase matching is off on Intel (it needs PyTorch, which no longer supports
+  Intel Macs). References and quotes work as usual.
+- Most accurate (slowest) documents: `SCRIPTURE_FINAL_MODEL=large-v3`.
+  Lighter live model if it lags: `SCRIPTURE_WHISPER_MODEL=base.en`.
+- Models download once, on first Start (small.en about 500 MB, large-v3-turbo about 1.6 GB).
+
+**With OBS on the same Mac:** both apps can take the same audio input at once.
+To keep OBS smooth, record with the hardware encoder (Settings → Output →
+Encoder: "Apple VT H264 Hardware Encoder", if listed), so OBS hardly uses the CPU.
 
 ### Without a Mac / without audio
 

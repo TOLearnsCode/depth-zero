@@ -45,12 +45,12 @@ def build_detector(semantic: bool):
 
 
 def full(audio: Path, out_base: Path, semantic: bool, title: str | None) -> None:
-    from app.offline import find_scriptures, transcribe_full, write_outputs
+    from app.offline import find_scriptures, transcribe_with_settings, write_outputs
+    from app.transcribe import describe
 
     t0 = time.time()
-    print(f"Transcribing {audio} with {settings.whisper_model} (whole file)…")
-    segments = transcribe_full(audio, settings.whisper_model, settings.whisper_language,
-                               settings.whisper_prompt)
+    print(f"Transcribing {audio} (whole file). {describe()}")
+    segments = transcribe_with_settings(audio)
     dur = segments[-1].end if segments else 0
     print(f"  {len(segments)} segments, {fmt_elapsed(dur)} of audio in {time.time() - t0:.0f}s")
     log = find_scriptures(segments, build_detector(semantic))
@@ -61,9 +61,9 @@ def full(audio: Path, out_base: Path, semantic: bool, title: str | None) -> None
 
 def live_sim(audio: Path, out: Path) -> None:
     from app.audio import file_windows, rms
-    from app.transcribe import MLXWhisperTranscriber, merge_overlap
+    from app.transcribe import make_transcriber, merge_overlap
 
-    tr = MLXWhisperTranscriber(settings.whisper_model, settings.whisper_language)
+    tr = make_transcriber()
     prev: list[str] = []
     history: list[str] = []
     with out.open("w") as f:

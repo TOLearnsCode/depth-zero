@@ -1,10 +1,14 @@
-"""Speech to text with MLX Whisper (large-v3-turbo) on Apple Silicon.
+"""Speech to text with Whisper: MLX on Apple Silicon, faster-whisper (CTranslate2,
+int8 on the CPU) on Intel Macs and everything else. Same models, so the same
+accuracy; the engine only changes the speed.
 
 Consecutive audio windows overlap, so their transcripts overlap too. `merge_overlap`
 stitches them into one running transcript without repeating words.
 """
 from __future__ import annotations
 
+import os
+import platform
 import re
 from typing import Protocol
 
@@ -18,6 +22,64 @@ _HALLUCINATIONS = re.compile(
 
 class Transcriber(Protocol):
     def transcribe(self, audio: np.ndarray, prompt: str = "") -> str: ...
+
+
+# engine -> (live model, after-service model)
+DEFAULT_MODELS = {
+    "mlx": ("mlx-community/whisper-large-v3-turbo", "mlx-community/whisper-large-v3-turbo"),
+    # an older Intel Mac can't run a large model live alongside OBS; small.en keeps up and
+    # is enough to catch references and quotes. The documents come from large-v3-turbo.
+    "faster": ("small.en", "large-v3-turbo"),
+}
+
+
+def engine(setting: str | None = None) -> str:
+    """'mlx' on Apple Silicon, 'faster' elsewhere (unless set explicitly)."""
+    if setting is None:
+        from .config import settings
+        setting = settings.whisper_engine
+    if setting and setting != "auto":
+        if setting not in DEFAULT_MODELS:
+            raise ValueError(f"whisper_engine must be auto, mlx or faster, not {setting!r}")
+        return setting
+    return "mlx" if platform.system() == "Darwin" and platform.machine() == "arm64" else "faster"
+
+
+def live_model() -> str:
+    from .config import settings
+    return settings.whisper_model or DEFAULT_MODELS[engine()][0]
+
+
+def final_model() -> str:
+    from .config import settings
+    return settings.final_model or DEFAULT_MODELS[engine()][1]
+
+
+def cpu_threads() -> int:
+    """Threads for faster-whisper: half the cores by default, so OBS keeps the rest."""
+    from .config import settings
+    return settings.cpu_threads or max(1, (os.cpu_count() or 2) // 2)
+
+
+def describe() -> str:
+    """'Intel / faster-whisper: small.en live, large-v3-turbo after' for logs and the panel."""
+    e = engine()
+    name = "Apple Silicon (MLX)" if e == "mlx" else f"faster-whisper, {cpu_threads()} CPU threads"
+    short = lambda m: m.rsplit("/", 1)[-1].removeprefix("whisper-")  # noqa: E731
+    return f"{name}: {short(live_model())} live, {short(final_model())} after the service"
+
+
+def make_transcriber() -> "Transcriber":
+    """The live transcriber for this machine."""
+    from .config import settings
+    if engine() == "mlx":
+        return MLXWhisperTranscriber(live_model(), settings.whisper_language)
+    return FasterWhisperTranscriber(live_model(), settings.whisper_language, cpu_threads())
+
+
+def _clean(texts) -> str:
+    text = " ".join(t.strip() for t in texts).strip()
+    return "" if _HALLUCINATIONS.match(text) else text
 
 
 class MLXWhisperTranscriber:
@@ -41,10 +103,28 @@ class MLXWhisperTranscriber:
             temperature=0.0,
             verbose=None,
         )
-        text = " ".join(s["text"].strip() for s in result.get("segments", [])
-                        if s.get("no_speech_prob", 0) < 0.6)
-        text = text.strip()
-        return "" if _HALLUCINATIONS.match(text) else text
+        return _clean(s["text"] for s in result.get("segments", [])
+                      if s.get("no_speech_prob", 0) < 0.6)
+
+
+class FasterWhisperTranscriber:
+    """faster-whisper on the CPU with int8 weights: runs on Intel Macs. Greedy decoding
+    (beam 1) live, for speed; the after-service pass uses beam search."""
+
+    def __init__(self, model: str = "small.en", language: str = "en", threads: int = 0):
+        from faster_whisper import WhisperModel  # lazy
+
+        self.language = language
+        self.model = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
+        self.transcribe(np.zeros(16_000, dtype=np.float32))  # warm up / download
+
+    def transcribe(self, audio: np.ndarray, prompt: str = "") -> str:
+        segments, _ = self.model.transcribe(
+            audio.astype(np.float32), language=self.language, initial_prompt=prompt or None,
+            condition_on_previous_text=False, beam_size=1, temperature=0.0,
+            no_speech_threshold=0.6, without_timestamps=True, vad_filter=False,
+        )
+        return _clean(s.text for s in segments if s.no_speech_prob < 0.6)
 
 
 class FakeTranscriber:

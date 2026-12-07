@@ -63,7 +63,7 @@ class Hub:
         self.last_recording: Path | None = None
         # post-service transcription: state idle|running|done|error
         self.post: dict = {"state": "idle", "files": {}, "error": None, "service": None}
-        self.post_transcribe = None  # override (tests); default MLX Whisper whole-file
+        self.post_transcribe = None  # override (tests); default: this machine's engine
         self._post_lock = threading.Lock()
         self._post_queue: list[tuple[Path, Path, str | None]] = []
         self._post_thread: threading.Thread | None = None
@@ -190,9 +190,10 @@ class Hub:
                 windows = self._fake_windows()
             else:
                 from .audio import AudioWindows, rms
-                from .transcribe import MLXWhisperTranscriber
+                from .transcribe import describe, make_transcriber
 
-                transcriber = MLXWhisperTranscriber(settings.whisper_model, settings.whisper_language)
+                log.info("speech to text: %s", describe())
+                transcriber = make_transcriber()
                 self.open_recorder()
                 self._audio = AudioWindows(settings.audio_device, settings.sample_rate,
                                            settings.window_seconds, settings.hop_seconds,
@@ -291,7 +292,8 @@ class Hub:
                     self._export(self._final_sources(files, sections, date, wav), wav.stem)
             except ImportError as e:
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
-                             "error": f"Needs the Mac (mlx-whisper): {e}"}
+                             "error": f"Speech engine not installed ({e}). Run: pip install "
+                                      "-r requirements-mac.txt (M-chip) or requirements-intel.txt (Intel)"}
             except Exception as e:  # noqa: BLE001
                 log.exception("post-service transcription failed")
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
@@ -445,7 +447,8 @@ def build_detector() -> Detector:
             semantic = SemanticMatcher.from_settings(bible, settings)
             hub.status["semantic"] = True
         except ImportError as e:
-            log.warning("Paraphrase matching disabled (%s). pip install -r requirements-mac.txt", e)
+            log.warning("Paraphrase matching disabled (%s): references and quotes still "
+                        "work. It needs requirements-mac.txt (not installed on Intel Macs).", e)
     return Detector(bible, quotes, semantic, suggest_threshold=settings.auto_suggest_threshold,
                     cooldown=settings.suggestion_cooldown_seconds,
                     semantic_top_k=settings.semantic_top_k)

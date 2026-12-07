@@ -1,0 +1,5 @@
+-r requirements.txt
+# Intel Macs (and Windows / Linux): faster-whisper runs Whisper on the CPU with int8
+# weights. No PyTorch, so paraphrase matching is off; references and quotes still work.
+faster-whisper>=1.1
+sounddevice>=0.4.6

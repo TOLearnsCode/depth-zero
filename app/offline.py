@@ -15,8 +15,10 @@ from .transcribe import _HALLUCINATIONS
 
 
 def transcribe_full(path: str | Path, model: str, language: str = "en",
-                    prompt: str = "") -> list[Segment]:
-    """Whole-file MLX Whisper transcription (Apple Silicon only)."""
+                    prompt: str = "", engine: str = "mlx", threads: int = 0) -> list[Segment]:
+    """Whole-file Whisper transcription: MLX (Apple Silicon) or faster-whisper (CPU)."""
+    if engine == "faster":
+        return _transcribe_full_faster(path, model, language, prompt, threads)
     import mlx_whisper  # lazy
 
     result = mlx_whisper.transcribe(
@@ -28,6 +30,29 @@ def transcribe_full(path: str | Path, model: str, language: str = "en",
         for s in result.get("segments", [])
         if s.get("no_speech_prob", 0) < 0.8
     )
+
+
+def _transcribe_full_faster(path, model: str, language: str, prompt: str,
+                            threads: int) -> list[Segment]:
+    from faster_whisper import WhisperModel  # lazy
+
+    m = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
+    # beam search for accuracy; the voice-activity filter skips silence and most music,
+    # which is faster and stops Whisper inventing words during the band
+    segments, _ = m.transcribe(
+        str(path), language=language, initial_prompt=prompt or None,
+        condition_on_previous_text=True, beam_size=5, vad_filter=True,
+    )
+    return clean_segments(Segment(float(s.start), float(s.end), s.text.strip())
+                          for s in segments if s.no_speech_prob < 0.8)
+
+
+def transcribe_with_settings(path) -> list[Segment]:
+    """Whole-recording pass with this machine's engine and after-service model."""
+    from . import transcribe as t
+    from .config import settings
+    return transcribe_full(path, t.final_model(), settings.whisper_language,
+                           settings.whisper_prompt, t.engine(), t.cpu_threads())
 
 
 def clean_segments(segments: Iterable[Segment]) -> list[Segment]:
@@ -102,14 +127,8 @@ def post_service(wav: Path, base: Path, detector: Detector, transcribe=None,
                  title: str | None = None) -> dict[str, Path]:
     """Whole-recording pass after the service: transcribe `wav`, find the scriptures,
     write <base>.txt/.srt/... Returns {suffix: path}. `transcribe(path) -> segments`
-    defaults to MLX Whisper with the app's settings."""
-    if transcribe is None:
-        from .config import settings
-
-        def transcribe(p):
-            return transcribe_full(p, settings.whisper_model, settings.whisper_language,
-                                   settings.whisper_prompt)
-    segments = transcribe(wav)
+    defaults to this machine's engine and after-service model."""
+    segments = (transcribe or transcribe_with_settings)(wav)
     log = find_scriptures(segments, detector)
     written = write_outputs(log, base, title)
     return {p.name[len(base.name):]: p for p in written}

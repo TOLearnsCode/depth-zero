@@ -4,14 +4,16 @@ Listens to a sermon live, works out which Bible verse the preacher is quoting,
 referencing or paraphrasing, and lets an operator send it to a full-screen
 display and to ProPresenter with one click.
 
-Target machine: Apple Silicon Mac (M4) at the sound desk.
+Target machines: the owner's Apple Silicon Mac (M4), and the church's older Intel Macs
+(one of them also records with OBS). Same app on both; the speech engine is chosen
+per machine.
 
 ## Stack
 
 | Concern | Choice |
 |---|---|
 | Language | Python 3.11+ (backend) |
-| Speech to text | MLX Whisper, `mlx-community/whisper-large-v3-turbo`, on the M4 |
+| Speech to text | Apple Silicon: MLX Whisper `whisper-large-v3-turbo`. Intel: faster-whisper (int8 CPU), `small.en` live + `large-v3-turbo` after Stop (`SCRIPTURE_WHISPER_ENGINE=auto`) |
 | Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk |
 | Scripture data | Public-domain Bible (KJV by default, WEB/ASV etc. supported) in SQLite |
 | Exact quote matching | `rapidfuzz` |
@@ -71,6 +73,12 @@ Mac with real audio. Step 7 needs real recordings.
   day; every file name carries the date. Zip download, plus a copy kept on disk
   (`SCRIPTURE_EXPORT_DIR`). Tests must never write to the real ~/Documents (conftest
   patches `settings.export_dir`).
+- **Machines:** the M4 is the owner's personal Mac, so the app must also run on the
+  church's older Intel Macs, possibly next to OBS (replacing Wirecast) on the Mac that
+  records. Intel: light model live, the same large-v3-turbo after the service (accuracy
+  first, speed second), half the CPU cores, live skips ahead instead of lagging,
+  no paraphrase matching (no PyTorch for Intel Macs). Their exact specs are still unknown.
+  A church Apple Silicon Mac may come later, budget permitting.
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
   first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
@@ -81,7 +89,7 @@ Mac with real audio. Step 7 needs real recordings.
 app/
   config.py        settings (env vars prefixed SCRIPTURE_)
   audio.py         sounddevice capture -> fixed-length overlapping windows
-  transcribe.py    MLX Whisper wrapper (+ FakeTranscriber for tests / non-Mac)
+  transcribe.py    engine choice (MLX / faster-whisper), live transcribers, FakeTranscriber
   bible.py         SQLite verse store
   books.py         66 books, aliases, spoken-number parsing
   references.py    explicit reference spotting ("John 3:16", "turn to Romans 8")

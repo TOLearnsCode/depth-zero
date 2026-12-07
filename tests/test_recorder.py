@@ -99,4 +99,4 @@ def test_post_service_without_mac_reports_error(bible, quotes, tmp_path):
     hub.post_transcribe = no_mlx
     hub.queue_post(tmp_path / "x.wav", tmp_path / "x.final")
     hub._post_thread.join(5)
-    assert hub.post["state"] == "error" and "Mac" in hub.post["error"]
+    assert hub.post["state"] == "error" and "not installed" in hub.post["error"]
