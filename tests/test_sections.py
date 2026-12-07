@@ -130,3 +130,14 @@ def test_sections_over_websocket_and_document_download(client, tmp_path):
     assert r.status_code == 200 and r.content[:2] == b"PK"  # a .docx is a zip
     saved = {p.name.split(".", 1)[1] for p in (tmp_path / "logs").iterdir()}
     assert {"document.txt", "document.docx", "json"} <= saved
+
+
+def test_text_after_a_pause_is_not_dated_back_into_the_previous_part():
+    from app.service_log import ServiceLog
+    log = ServiceLog(None)
+    log.start(now=1000.0)
+    log.add_text("Thank you for listening.", now=1100.0)
+    log.sections.begin("word", 160)  # operator clicks; the pastor starts 3 s later
+    seg = log.add_text("Open your Bibles to Romans eight.", now=1165.0)
+    assert seg.start >= 160 and seg.end == 165
+    assert log.add_text("a b c d e f g h i j k l m n o p q r s t u v w x", now=1500.0).start == 492

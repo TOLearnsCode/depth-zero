@@ -67,6 +67,10 @@ Mac with real audio. Step 7 needs real recordings.
   it is a click, and cues never end it. The document (`/api/document.docx|.txt`) holds
   only the Word and the testimonies, each testimony under its testifier's name (heard or
   typed; typed wins). Raw text stays at `/api/final/plain.txt`.
+- **Downloads:** organised, never messy. One folder per service, named and dated by its
+  day; every file name carries the date. Zip download, plus a copy kept on disk
+  (`SCRIPTURE_EXPORT_DIR`). Tests must never write to the real ~/Documents (conftest
+  patches `settings.export_dir`).
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
   first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
@@ -91,6 +95,9 @@ app/
   sections.py      parts of the service (word / testimony / announcements / other), spoken
                    cues ("it's testimony time"), testifier-name guessing
   document.py      service document: only the Word + testimonies (named), txt and docx
+  package.py       one dated folder per service ("Transcriptions - Sunday 13 December
+                   2026/": document, Testimonies/, The Word/, Full transcript/, Scriptures/);
+                   /api/download.zip and ~/Documents/Service Transcriptions/
   transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
                    (`post_service()` runs automatically after Stop)

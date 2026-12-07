@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import tempfile
 import threading
 import time
@@ -18,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -25,6 +27,7 @@ from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
 from .document import build_parts, to_document_text, to_docx
+from .package import Sources, safe, save_folder, zip_folder
 from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service
 from .quotes import QuoteMatcher
 from .recorder import WavRecorder
@@ -100,6 +103,7 @@ class Hub:
             "threshold": settings.auto_suggest_threshold,
             "log": self.log.to_list(),
             "started_at": self.log.started_at,
+            "date": self.log.date_label(),
             "post": self.post_public(),
             "recording": bool(self.recorder or self.last_recording),
             "sections": self.log.sections.to_list(),
@@ -142,7 +146,7 @@ class Hub:
         return path
 
     def _log_update(self, entries) -> None:
-        msg = {"type": "log", "entries": [e.to_dict() for e in entries],
+        msg = {"type": "log", "entries": [e.to_dict() for e in entries], "date": self.log.date_label(),
                "started_at": self.log.started_at}
         self.from_thread(self.to_operators(msg))
 
@@ -253,16 +257,16 @@ class Hub:
         if transcribe and settings.post_transcribe and r.frames > settings.sample_rate:
             base = r.path.with_suffix("")
             self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title(),
-                            list(self.log.sections.items), self.log.document_title())
+                            list(self.log.sections.items), self.log.date_label())
 
     # ----------------------------------------------------- post-service pass
 
     def queue_post(self, wav: Path, base: Path, title: str | None = None,
-                   sections: list[Section] | None = None, doc_title: str | None = None) -> None:
+                   sections: list[Section] | None = None, date: str | None = None) -> None:
         """Transcribe the whole recording in the background. Stopping again later
         re-runs it on the longer file (outputs are overwritten)."""
         with self._post_lock:
-            self._post_queue = [q for q in self._post_queue if q[0] != wav] + [(wav, base, title, sections or [], doc_title)]
+            self._post_queue = [q for q in self._post_queue if q[0] != wav] + [(wav, base, title, sections or [], date)]
             if self._post_thread and self._post_thread.is_alive():
                 return
             self._post_thread = threading.Thread(target=self._post_worker, daemon=True,
@@ -274,14 +278,17 @@ class Hub:
             with self._post_lock:
                 if not self._post_queue:
                     return
-                wav, base, title, sections, doc_title = self._post_queue.pop(0)
+                wav, base, title, sections, date = self._post_queue.pop(0)
             self.post = {"state": "running", "files": {}, "error": None, "service": wav.stem}
             self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
             try:
                 files = post_service(wav, base, self.detector.fresh(), self.post_transcribe, title)
+                doc_title = f"Service — {date}" if date else None
                 files.update(self._final_documents(files, base, sections, doc_title))
                 self.post = {"state": "done", "files": files, "error": None, "service": wav.stem}
                 log.info("post-service transcript written: %s.*", base)
+                if date:
+                    self._export(self._final_sources(files, sections, date, wav), wav.stem)
             except ImportError as e:
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
                              "error": f"Needs the Mac (mlx-whisper): {e}"}
@@ -304,6 +311,55 @@ class Hub:
                                             title)
         except ImportError:
             log.warning("python-docx not installed: no Word document")
+        return out
+
+    # ------------------------------------------------- the service's folder
+
+    @staticmethod
+    def _final_sources(files: dict, sections, date: str, wav: Path | None) -> Sources:
+        def read(k):
+            return Path(files[k]).read_text() if k in files else ""
+        parts = build_parts(load_segments(files[".transcript.jsonl"]), sections,
+                            load_markers(files[".markers.json"]))
+        return Sources(date, parts, read(".txt"), read(".plain.txt"), read(".srt"), read(".vtt"),
+                       read(".scriptures.txt"), read(".scriptures.csv"), final=True, recording=wav)
+
+    def sources(self) -> Sources | None:
+        """Everything for this service's folder: final transcript when ready, else live."""
+        date = self.log.date_label()
+        if not date:
+            return None
+        wav = self.log.path(".wav")
+        recording = wav if wav and wav.exists() else None
+        files = self.post["files"]
+        if (self.post["state"] == "done" and wav and self.post["service"] == wav.stem
+                and ".transcript.jsonl" in files):
+            return self._final_sources(files, self.log.sections.items, date, recording)
+        lg = self.log
+        parts = build_parts(lg.segments, lg.sections.items, lg.markers())
+        return Sources(date, parts, lg.transcript_text(), lg.transcript_text(False),
+                       lg.transcript_srt(), lg.transcript_vtt(), lg.to_chapters(), lg.to_csv(),
+                       recording=recording)
+
+    @staticmethod
+    def _export(src: Sources, service_id: str) -> Path | None:
+        try:
+            out = save_folder(src, settings.export_dir, service_id)
+            log.info("service folder saved: %s", out)
+            return out
+        except OSError:
+            log.exception("could not save the service folder in %s", settings.export_dir)
+            return None
+
+    def export(self) -> Path | None:
+        """Write/refresh this service's folder on disk and return it."""
+        src = self.sources()
+        if not src:
+            return None
+        stem = self.log.path("").name if self.log.path("") else src.date
+        out = self._export(src, stem)
+        if out is None:  # export folder not writable: build it somewhere temporary
+            out = save_folder(src, Path(tempfile.mkdtemp()), stem)
         return out
 
     def section(self, kind: str, name: str = "") -> Section:
@@ -475,22 +531,50 @@ def api_final(name: str):
     if not path or not Path(path).exists():
         return PlainTextResponse("Not ready yet", status_code=404)
     media = "text/csv" if name.endswith("csv") else "text/vtt" if name == "vtt" else "text/plain"
-    return FileResponse(path, media_type=media, filename=Path(path).name,
+    return FileResponse(path, media_type=media, filename=dated(FINAL_NAMES.get(name, "Transcript"),
+                                                               "." + name.rsplit(".", 1)[-1]),
                         content_disposition_type="inline" if name.endswith("txt") else "attachment")
+
+
+FINAL_NAMES = {"txt": "Full transcript", "plain.txt": "Full transcript (plain)",
+               "srt": "Subtitles", "vtt": "Subtitles", "scriptures.txt": "Scriptures",
+               "scriptures.csv": "Scriptures"}
+
+
+def dated(name: str, ext: str) -> str:
+    """'Service document' -> 'Service document - Sunday 13 December 2026.docx'."""
+    date = hub.log.date_label()
+    return safe(f"{name} - {date}" if date else name) + ext
 
 
 @app.get("/api/document.txt")
 def api_document_txt():
     """The Word and the testimonies, formatted for reading (final transcript when ready)."""
     return FileResponse(hub.write_document("txt"), media_type="text/plain",
+                        filename=dated("Service document", ".txt"),
                         content_disposition_type="inline")
 
 
 @app.get("/api/document.docx")
 def api_document_docx():
     path = hub.write_document("docx")
-    return FileResponse(path, filename=path.name, media_type=(
+    return FileResponse(path, filename=dated("Service document", ".docx"), media_type=(
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+
+
+@app.get("/api/download.zip")
+def api_download_zip(audio: bool = False):
+    """This service's folder ('Transcriptions - Sunday 13 December 2026') as a zip.
+    The recording is left out unless ?audio=true (it is large)."""
+    folder = hub.export()
+    if not folder:
+        return PlainTextResponse("Nothing transcribed yet", status_code=404)
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    zip_folder(folder, Path(tmp), skip_audio=not audio)
+    name = folder.name + (" (with audio)" if audio else "") + ".zip"
+    return FileResponse(tmp, media_type="application/zip", filename=name,
+                        background=BackgroundTask(os.unlink, tmp))
 
 
 @app.get("/api/recording.wav")

@@ -17,7 +17,7 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
-      renderPost(m.post); renderSections();
+      renderPost(m.post); renderSections(); renderDate();
       break;
     case "sections": state.sections = m.sections; renderSections(); break;
     case "transcript": appendTranscript(m.text, m.t); break;
@@ -31,7 +31,7 @@ function handle(m) {
     case "lookup": if (m.item) select(m.item); else flash($("lookup")); break;
     case "status": renderStatus(m.status); break;
     case "log": {
-      state.started_at = m.started_at;
+      state.started_at = m.started_at; state.date = m.date; renderDate();
       for (const e of m.entries) {
         const i = state.log.findIndex((x) => x.id === e.id);
         if (i >= 0) state.log[i] = e; else state.log.push(e);
@@ -164,6 +164,12 @@ function renderPost(p) {
   else if (p.state === "done") { setChip("chip-post", true, "Final transcript ready"); c.title = ""; }
   else { setChip("chip-post", false, "Final transcript failed"); c.title = p.error || ""; }
   $("final").hidden = p.state !== "done";
+}
+
+function renderDate() {
+  $("date").textContent = state.date || "";
+  $("download").title = (state.date ? `Transcriptions - ${state.date}: ` : "") +
+    "one folder with the Word and testimonies (Word + text), one file per testifier, the full transcript and the scriptures";
 }
 
 const KIND_LABEL = { word:"The Word", testimony:"Testimony", announcements:"Announcements", other:"Other" };

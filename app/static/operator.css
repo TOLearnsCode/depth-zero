@@ -88,3 +88,7 @@ input { flex:1; background:var(--panel); color:var(--text); border:1px solid var
 .timeline .seg.cur { background:#212833; }
 .timeline .seg small { color:var(--muted); font-style:italic; }
 [hidden] { display:none !important; }
+.date { color:var(--muted); font-size:13px; }
+#download { padding:7px 14px; }
+.audio-link { color:var(--muted); font-size:12px; text-decoration:none; }
+.audio-link:hover { color:var(--accent); }

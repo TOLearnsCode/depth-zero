@@ -11,6 +11,7 @@
   <button id="listen" class="btn">Start listening</button>
   <div class="meter" title="Input level"><div id="level"></div></div>
   <span id="clock" class="clock" title="Time since the service started">--:--</span>
+  <span id="date" class="date" title="The service these transcriptions are for"></span>
   <span id="chip-translation" class="chip">—</span>
   <span id="chip-semantic" class="chip">Paraphrase</span>
   <span id="chip-pp" class="chip">ProPresenter</span>
@@ -31,10 +32,12 @@
     <button id="next-testifier" class="btn ghost" title="The next person has come up to testify">Next testifier</button>
   </span>
   <span class="spacer"></span>
-  <span class="doc-links">Document (Word + testimonies):
-    <a href="/api/document.docx" title="Word document: testimonies (with names) and the Word">Word doc</a>
+  <span class="doc-links">
+    <a href="/api/document.docx" title="Just the service document: testimonies (with names) and the Word">Word doc</a>
     <a href="/api/document.txt" target="_blank" title="The same, as plain text">Text</a>
   </span>
+  <a id="download" href="/api/download.zip" class="btn" title="Everything for this service in one folder: the Word and testimonies (Word + text), one file per testifier, full transcript, scriptures">Download folder</a>
+  <a href="/api/download.zip?audio=true" class="audio-link" title="The same folder with the service recording (large)">+ audio</a>
 </nav>
 <div id="timeline" class="timeline"></div>
 <p id="error" class="error" hidden></p>

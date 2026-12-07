@@ -100,10 +100,7 @@ def to_document_text(parts: list[Part], title: str | None = None) -> str:
                 out += [sub, "-" * len(sub)]
             elif len(group) > 1:
                 out += [f"Part {n}", "-" * 6]
-            meta = _span(p)
-            if p.scriptures:
-                meta += " · Scriptures: " + ", ".join(p.scriptures)
-            out += [meta, ""]
+            out += [_meta(p), ""]
             for para in p.paragraphs:
                 out += [para, ""]
     return "\n".join(out).rstrip() + "\n"
@@ -114,11 +111,7 @@ _TAG = re.compile(r"(\[[^\]]+\])")
 
 def to_docx(parts: list[Part], path: Path, title: str | None = None) -> Path:
     """Write a Word document (needs python-docx)."""
-    from docx import Document  # lazy
-    from docx.shared import Pt
-
-    doc = Document()
-    doc.styles["Normal"].font.size = Pt(12)
+    doc = _new_docx()
     if title:
         doc.add_heading(title, 0)
     if not parts:
@@ -131,15 +124,64 @@ def to_docx(parts: list[Part], path: Path, title: str | None = None) -> Path:
                 doc.add_heading(_testimony_title(n, p), 2)
             elif len(group) > 1:
                 doc.add_heading(f"Part {n}", 2)
-            meta = doc.add_paragraph()
-            run = meta.add_run(_span(p) + (" · Scriptures: " + ", ".join(p.scriptures)
-                                           if p.scriptures else ""))
-            run.italic = True
-            for para in p.paragraphs:
-                par = doc.add_paragraph()
-                for piece in _TAG.split(para):  # scripture tags in bold
-                    if piece:
-                        par.add_run(piece).bold = bool(_TAG.fullmatch(piece))
+            _docx_body(doc, p)
+    path = Path(path)
+    doc.save(path)
+    return path
+
+
+def _new_docx():
+    from docx import Document  # lazy
+    from docx.shared import Pt
+
+    doc = Document()
+    doc.styles["Normal"].font.size = Pt(12)
+    return doc
+
+
+def _meta(p: Part) -> str:
+    return _span(p) + (" · Scriptures: " + ", ".join(p.scriptures) if p.scriptures else "")
+
+
+def _docx_body(doc, p: Part) -> None:
+    doc.add_paragraph().add_run(_meta(p)).italic = True
+    for para in p.paragraphs:
+        par = doc.add_paragraph()
+        for piece in _TAG.split(para):  # scripture tags in bold
+            if piece:
+                par.add_run(piece).bold = bool(_TAG.fullmatch(piece))
+
+
+def part_titles(parts: list[Part]) -> list[str]:
+    """'Testimony 2: Grace Okafor', 'The Word', 'The Word (part 2)' -- one per part."""
+    out, counts = [], {}
+    total = {k: sum(1 for p in parts if p.kind == k) for k in {p.kind for p in parts}}
+    for p in parts:
+        counts[p.kind] = n = counts.get(p.kind, 0) + 1
+        if p.kind == "testimony":
+            out.append(_testimony_title(n, p))
+        else:
+            out.append(KINDS[p.kind] + (f" (part {n})" if total[p.kind] > 1 else ""))
+    return out
+
+
+def part_text(p: Part, title: str, subtitle: str | None = None) -> str:
+    out = [title, "=" * len(title)]
+    if subtitle:
+        out.append(subtitle)
+    out += ["", _meta(p), ""]
+    for para in p.paragraphs:
+        out += [para, ""]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def part_docx(p: Part, path: Path, title: str, subtitle: str | None = None) -> Path:
+    """One part (e.g. a single testimony) as its own Word document."""
+    doc = _new_docx()
+    doc.add_heading(title, 0)
+    if subtitle:
+        doc.add_paragraph(subtitle)
+    _docx_body(doc, p)
     path = Path(path)
     doc.save(path)
     return path

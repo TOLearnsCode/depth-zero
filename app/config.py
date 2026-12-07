@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     index_path: Path = DATA / "verses.faiss"
     translation: str = "KJV"
     log_dir: Path = DATA / "logs"  # one JSON service log per session
+    # one tidy folder per service ("Transcriptions - Sunday 13 December 2026"),
+    # refreshed after Stop and on every download
+    export_dir: Path = Path.home() / "Documents" / "Service Transcriptions"
 
     # --- audio ---
     audio_device: str | None = None  # name or index; None = system default

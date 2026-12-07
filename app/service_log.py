@@ -84,7 +84,9 @@ class ServiceLog:
 
     def add_text(self, text: str, now: float | None = None, max_len: float = 8.0) -> Segment | None:
         """Record newly transcribed words. The segment runs from the end of the
-        previous one (capped at `max_len` seconds, e.g. after a silence) to now."""
+        previous one to now, but after a silence no longer than the words take to say
+        (about 2 a second, at most `max_len`), so text after a pause is not dated back
+        into the silence (or into the previous part of the service)."""
         text = text.strip()
         if not text:
             return None
@@ -92,7 +94,8 @@ class ServiceLog:
         self.ensure_started(now)
         end = round(self.elapsed(now), 2)
         prev_end = self.segments[-1].end if self.segments else 0.0
-        seg = Segment(max(prev_end, end - max_len, 0.0), end, text)
+        spoken = min(max_len, max(1.0, len(text.split()) / 2.0))
+        seg = Segment(max(prev_end, end - spoken, 0.0), end, text)
         self.segments.append(seg)
         path = self._path(".transcript.jsonl")
         if path:
@@ -106,13 +109,18 @@ class ServiceLog:
     def title(self) -> str | None:
         if self.started_at is None:
             return None
-        return "Service transcript — " + datetime.fromtimestamp(self.started_at).strftime(
-            "%A %d %B %Y, %H:%M")
+        return (f"Service transcript — {self.date_label()}, "
+                f"{datetime.fromtimestamp(self.started_at):%H:%M}")
 
-    def document_title(self) -> str | None:
+    def date_label(self) -> str | None:
+        """'Sunday 13 December 2026': the day of this service."""
         if self.started_at is None:
             return None
-        return "Service — " + datetime.fromtimestamp(self.started_at).strftime("%A %d %B %Y")
+        d = datetime.fromtimestamp(self.started_at)
+        return f"{d:%A} {d.day} {d:%B %Y}"
+
+    def document_title(self) -> str | None:
+        return None if self.started_at is None else "Service — " + self.date_label()
 
     def transcript_text(self, timestamps: bool = True) -> str:
         return to_text(self.segments, self.markers(), timestamps=timestamps, title=self.title())

@@ -10,6 +10,13 @@ from app.quotes import QuoteMatcher
 from .fixture_verses import VERSES
 
 
+@pytest.fixture(autouse=True)
+def _export_dir(tmp_path, monkeypatch):
+    """Never write service folders into the real ~/Documents from tests."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "export_dir", tmp_path / "exports")
+
+
 @pytest.fixture(scope="session")
 def bible(tmp_path_factory) -> Bible:
     path = tmp_path_factory.mktemp("db") / "bible.sqlite"

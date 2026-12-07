@@ -112,6 +112,27 @@ service clock and shown in the strip below it.
   `data/logs/<start>.final.document.docx` and `.txt`. The raw transcript of everything is
   still under **Final transcript → Plain / Text**.
 
+### Downloading: one folder per service
+
+**Download folder** gives a zip that unzips to one folder named after the day:
+
+```
+Transcriptions - Sunday 13 December 2026/
+  Service document - Sunday 13 December 2026.docx / .txt   the Word + testimonies
+  Testimonies/   Testimony 1 - Grace Okafor.docx, Testimony 2 - ...   one per testifier
+  The Word/      The Word - Sunday 13 December 2026.docx
+  Full transcript/  everything said (with times, and plain), subtitles .srt/.vtt
+  Scriptures/    every scripture with its time (.txt, .csv)
+  About these files.txt
+```
+
+**+ audio** adds `Recording/` with the service recording (large). The same folder is
+also kept on the Mac in `~/Documents/Service Transcriptions/` (change with
+`SCRIPTURE_EXPORT_DIR`). It is refreshed after Stop, once the final transcript is
+written, and on every download. A second service on the same day gets
+`... (2)`. Anything you add to a folder yourself is left alone. Every file and every
+document title carries the service's date.
+
 ### Feeding audio from the desk (or a mic)
 
 Any input the Mac sees works: a USB mic, an audio interface, or the mixer's USB out.
