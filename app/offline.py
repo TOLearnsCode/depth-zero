@@ -38,13 +38,19 @@ def _transcribe_full_faster(path, model: str, language: str, prompt: str,
 
     m = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
     # beam search for accuracy; the voice-activity filter skips silence and most music,
-    # which is faster and stops Whisper inventing words during the band
+    # which is faster and stops Whisper inventing words during the band. It needs
+    # onnxruntime, which has no build for macOS before 10.15: without it, transcribe all.
     segments, _ = m.transcribe(
         str(path), language=language, initial_prompt=prompt or None,
-        condition_on_previous_text=True, beam_size=5, vad_filter=True,
+        condition_on_previous_text=True, beam_size=5, vad_filter=_has("onnxruntime"),
     )
     return clean_segments(Segment(float(s.start), float(s.end), s.text.strip())
                           for s in segments if s.no_speech_prob < 0.8)
+
+
+def _has(module: str) -> bool:
+    import importlib.util
+    return importlib.util.find_spec(module) is not None
 
 
 def transcribe_with_settings(path) -> list[Segment]:

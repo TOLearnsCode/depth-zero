@@ -153,6 +153,15 @@ python scripts/build_bible_db.py --translation KJV
 uvicorn app.server:app --host 0.0.0.0 --port 8000
 ```
 
+Needs macOS 10.15 (Catalina) or later. On 10.13 / 10.14 one part (onnxruntime) has no
+build; install without it and the app still works, it just also transcribes the
+silence and music after the service (slower):
+
+```bash
+pip install -r requirements.txt sounddevice ctranslate2 av tokenizers huggingface-hub tqdm
+pip install --no-deps faster-whisper
+```
+
 An Intel Mac can't run the big model fast enough to keep up live, so the work is split:
 
 | | Model | Why |

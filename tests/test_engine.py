@@ -75,7 +75,8 @@ def test_faster_live_is_int8_greedy_and_filters_non_speech(monkeypatch, fake_fas
     assert kw["beam_size"] == 1 and kw["initial_prompt"] == "A church sermon." and kw["language"] == "en"
 
 
-def test_faster_whole_recording_uses_beam_search_and_skips_music(fake_faster, tmp_path):
+def test_faster_whole_recording_uses_beam_search_and_skips_music(fake_faster, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.offline._has", lambda m: True)
     segs = transcribe_full(tmp_path / "x.wav", "large-v3-turbo", engine="faster", threads=2)
     assert [(s.start, s.end, s.text) for s in segs] == [
         (0.0, 3.0, "For God so loved the world,"), (4.0, 6.0, "that he gave his only begotten Son.")]
@@ -97,3 +98,10 @@ def test_slow_machine_skips_ahead_but_records_everything():
     assert len(recorded) == 30
     assert win.tolist() == list(range(10, 30))  # the last 2 s only
     assert aw.skipped == pytest.approx(1.0)  # 3 s captured, 2 s window: 1 s not live
+
+
+def test_old_macos_without_onnxruntime_still_transcribes(fake_faster, tmp_path, monkeypatch):
+    """macOS 10.13/10.14 have no onnxruntime: no silence filter, but no failure."""
+    monkeypatch.setattr("app.offline._has", lambda m: m != "onnxruntime")
+    assert len(transcribe_full(tmp_path / "x.wav", "large-v3-turbo", engine="faster")) == 2
+    assert fake_faster.calls[-1][2]["vad_filter"] is False
