@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .sections import Sections
 from .transcript import Marker, Segment, fmt_elapsed, to_srt, to_text, to_vtt
 
 MERGE_WINDOW = 60.0  # repeat mentions of the same verse within this many seconds update one entry
@@ -52,6 +53,7 @@ class ServiceLog:
         self.entries: list[LogEntry] = []
         self.segments: list[Segment] = []
         self.started_at: float | None = None
+        self.sections = Sections()
         self._next_id = 1
 
     # ----------------------------------------------------------------- session
@@ -60,6 +62,7 @@ class ServiceLog:
         """Begin a new service (clears the log)."""
         self.entries.clear()
         self.segments.clear()
+        self.sections.clear()
         self._next_id = 1
         self.started_at = time.time() if now is None else now
 
@@ -105,6 +108,11 @@ class ServiceLog:
             return None
         return "Service transcript — " + datetime.fromtimestamp(self.started_at).strftime(
             "%A %d %B %Y, %H:%M")
+
+    def document_title(self) -> str | None:
+        if self.started_at is None:
+            return None
+        return "Service — " + datetime.fromtimestamp(self.started_at).strftime("%A %d %B %Y")
 
     def transcript_text(self, timestamps: bool = True) -> str:
         return to_text(self.segments, self.markers(), timestamps=timestamps, title=self.title())
@@ -201,5 +209,5 @@ class ServiceLog:
         if not path:
             return
         data = {"started_at": datetime.fromtimestamp(self.started_at).isoformat(timespec="seconds"),
-                "entries": self.to_list()}
+                "entries": self.to_list(), "sections": self.sections.to_list()}
         path.write_text(json.dumps(data, indent=1))

@@ -52,7 +52,7 @@ def test_find_scriptures_and_write_outputs(bible, quotes, tmp_path):
     assert ("Romans 8:28", "00:04") in refs
     files = write_outputs(log, tmp_path / "service", title="Sunday")
     names = sorted(p.name for p in files)
-    assert names == sorted(["service.txt", "service.plain.txt", "service.srt", "service.vtt",
+    assert names == sorted(["service.txt", "service.markers.json", "service.plain.txt", "service.srt", "service.vtt",
                             "service.scriptures.txt", "service.scriptures.csv",
                             "service.transcript.jsonl"])
     assert "00:04 Romans 8:28" in (tmp_path / "service.scriptures.txt").read_text()

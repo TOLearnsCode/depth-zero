@@ -1,6 +1,6 @@
 // Operator panel: shows transcript + suggestions, sends verses live.
 const $ = (id) => document.getElementById(id);
-let ws, state = { listening:false, suggestions:[], threshold:0.6, log:[], started_at:null }, selected = null;
+let ws, state = { listening:false, suggestions:[], threshold:0.6, log:[], started_at:null, sections:[] }, selected = null;
 
 function connect() {
   ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/operator`);
@@ -17,8 +17,9 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
-      renderPost(m.post);
+      renderPost(m.post); renderSections();
       break;
+    case "sections": state.sections = m.sections; renderSections(); break;
     case "transcript": appendTranscript(m.text, m.t); break;
     case "suggestions":
       const keys = new Set(m.items.map((i) => i.key));
@@ -165,6 +166,31 @@ function renderPost(p) {
   $("final").hidden = p.state !== "done";
 }
 
+const KIND_LABEL = { word:"The Word", testimony:"Testimony", announcements:"Announcements", other:"Other" };
+function renderSections() {
+  const secs = state.sections || [], cur = secs[secs.length - 1];
+  document.querySelectorAll(".sec-btn").forEach((b) => b.classList.toggle("active", !!cur && b.dataset.kind === cur.kind));
+  const inTestimony = !!cur && cur.kind === "testimony";
+  $("testifier-box").hidden = !inTestimony;
+  if (inTestimony && document.activeElement !== $("testifier")) $("testifier").value = cur.name || "";
+  const tl = $("timeline");
+  tl.innerHTML = secs.length ? "" : '<span class="hint">Mark the parts of the service with the buttons above; only <b>The Word</b> and <b>Testimonies</b> go in the document.</span>';
+  let n = 0;
+  for (const s of secs) {
+    const el = document.createElement("span");
+    el.className = "seg " + s.kind + (s === cur ? " cur" : "");
+    let label = KIND_LABEL[s.kind] || s.kind;
+    if (s.kind === "testimony") { n++; label = `Testimony ${n}: ${s.name || "name?"}`; el.title = "Click to set the testifier's name"; }
+    el.innerHTML = `<b>${fmt(s.start)}</b> ${esc(label)}${s.auto ? ' <small title="Switched by a spoken cue">heard</small>' : ""}`;
+    if (s.kind === "testimony") el.onclick = () => {
+      const name = prompt("Testifier's name", s.name || "");
+      if (name !== null) send({ type:"rename", id:s.id, name });
+    };
+    tl.appendChild(el);
+  }
+  tl.scrollLeft = tl.scrollWidth;
+}
+
 function renderListening() {
   const b = $("listen");
   b.textContent = state.listening ? "Listening — stop" : "Start listening";
@@ -177,8 +203,20 @@ function flash(el) { el.style.borderColor = "var(--live)"; setTimeout(() => (el.
 $("listen").onclick = () => send({ type: state.listening ? "stop" : "start" });
 $("reset").onclick = () => {
   if (state.log.length && !confirm("Start a new service? This clears the transcript, suggestions and log (the old log stays saved in data/logs).")) return;
-  selected = null; state.log = []; lastMark = -Infinity; $("transcript").textContent = ""; send({ type:"reset" }); };
+  selected = null; state.log = []; state.sections = []; renderSections(); lastMark = -Infinity; $("transcript").textContent = ""; send({ type:"reset" }); };
 $("send").onclick = sendLive;
+document.querySelectorAll(".sec-btn").forEach((b) => (b.onclick = () => {
+  const cur = (state.sections || []).slice(-1)[0];
+  if (!cur || cur.kind !== b.dataset.kind) send({ type:"section", kind:b.dataset.kind });
+}));
+$("next-testifier").onclick = () => { $("testifier").value = ""; send({ type:"section", kind:"testimony" }); };
+const renameCurrent = () => {
+  const cur = (state.sections || []).slice(-1)[0];
+  if (cur && cur.kind === "testimony" && $("testifier").value.trim() !== (cur.name || ""))
+    send({ type:"rename", id:cur.id, name:$("testifier").value });
+};
+$("testifier").onchange = renameCurrent;
+$("testifier").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); renameCurrent(); $("testifier").blur(); } };
 $("clear").onclick = () => send({ type:"clear" });
 $("nudge-back").onclick = () => selected && send({ type:"nudge", item:selected, delta:-1 });
 $("nudge-fwd").onclick = () => selected && send({ type:"nudge", item:selected, delta:1 });

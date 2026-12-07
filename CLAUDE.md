@@ -61,6 +61,12 @@ Mac with real audio. Step 7 needs real recordings.
   Scripture is shown full screen. Several Macs each drive a different screen; each can
   open `/display` (all update together). Whether those Macs' screens are driven by
   ProPresenter (so the app should send to several ProPresenter hosts) is still open.
+- **Testimonies:** the tech lead wants testimonies documented as well as the Word, from a
+  mic or the mixer. The operator marks sections with buttons. Testimony and announcement
+  times are announced out loud, so spoken cues switch to them; the Word never is, so
+  it is a click, and cues never end it. The document (`/api/document.docx|.txt`) holds
+  only the Word and the testimonies, each testimony under its testifier's name (heard or
+  typed; typed wins). Raw text stays at `/api/final/plain.txt`.
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
   first. Don't build music handling (e.g. a "pause detection" toggle) until asked.
@@ -82,6 +88,9 @@ app/
   recorder.py      WAV recorder for the desk feed (header patched as it goes; crash-safe)
   service_log.py   timestamped log of every scripture mentioned / sent live, plus the
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
+  sections.py      parts of the service (word / testimony / announcements / other), spoken
+                   cues ("it's testimony time"), testifier-name guessing
+  document.py      service document: only the Word + testimonies (named), txt and docx
   transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
                    (`post_service()` runs automatically after Stop)

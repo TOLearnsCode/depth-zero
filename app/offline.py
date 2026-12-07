@@ -10,7 +10,7 @@ from typing import Iterable
 
 from .detector import Detector
 from .service_log import ServiceLog
-from .transcript import Segment, to_srt, to_text, to_vtt
+from .transcript import Marker, Segment, to_srt, to_text, to_vtt
 from .transcribe import _HALLUCINATIONS
 
 
@@ -69,8 +69,9 @@ def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list
         ".scriptures.txt": log.to_chapters(),
         ".scriptures.csv": log.to_csv(),
         # same shape as the live pipeline's output, for scripts/evaluate.py
+        ".markers.json": json.dumps([[m.t, m.reference] for m in log.markers()]),
         ".transcript.jsonl": "".join(
-            json.dumps({"t": round(s.end, 2), "text": s.text}) + "\n" for s in log.segments),
+            json.dumps({"t": round(s.end, 2), "start": round(s.start, 2), "text": s.text}) + "\n" for s in log.segments),
     }
     written = []
     for suffix, content in files.items():
@@ -81,6 +82,20 @@ def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list
 
 
 FINAL_SUFFIXES = (".txt", ".plain.txt", ".srt", ".vtt", ".scriptures.txt", ".scriptures.csv")
+
+
+def load_segments(path: Path) -> list[Segment]:
+    """Read a <base>.transcript.jsonl written by write_outputs."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            d = json.loads(line)
+            out.append(Segment(d.get("start", d["t"]), d["t"], d["text"]))
+    return out
+
+
+def load_markers(path: Path) -> list[Marker]:
+    return [Marker(t, ref) for t, ref in json.loads(Path(path).read_text())]
 
 
 def post_service(wav: Path, base: Path, detector: Detector, transcribe=None,

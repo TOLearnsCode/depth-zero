@@ -20,6 +20,23 @@
   <a href="/display" target="_blank" class="btn ghost">Open display ↗</a>
   <button id="reset" class="btn ghost" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">New service</button>
 </header>
+<nav class="sections">
+  <span class="now">Now:</span>
+  <button class="sec-btn" data-kind="word" title="Click when the pastor starts preaching. Spoken cues never end the Word.">The Word</button>
+  <button class="sec-btn" data-kind="testimony" title="Usually switches on its own when someone says &quot;it's testimony time&quot;">Testimony</button>
+  <button class="sec-btn" data-kind="announcements">Announcements</button>
+  <button class="sec-btn" data-kind="other" title="Worship, prayer, offering… (not put in the document)">Other</button>
+  <span id="testifier-box" class="row" hidden>
+    <input id="testifier" placeholder="Testifier's name" autocomplete="off" title="Picked up when they say their name; type to correct it">
+    <button id="next-testifier" class="btn ghost" title="The next person has come up to testify">Next testifier</button>
+  </span>
+  <span class="spacer"></span>
+  <span class="doc-links">Document (Word + testimonies):
+    <a href="/api/document.docx" title="Word document: testimonies (with names) and the Word">Word doc</a>
+    <a href="/api/document.txt" target="_blank" title="The same, as plain text">Text</a>
+  </span>
+</nav>
+<div id="timeline" class="timeline"></div>
 <p id="error" class="error" hidden></p>
 
 <main>

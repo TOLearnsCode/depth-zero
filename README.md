@@ -89,10 +89,36 @@ Either way, these files are written (from the app, as `<start>.final.*` in `data
 
 On an M4, an hour-long sermon takes a few minutes.
 
-### Feeding audio from the desk
+### Testimonies and the Word (the service document)
 
-Install [BlackHole](https://existential.audio/blackhole/), route the desk/aux feed to it,
-and set `SCRIPTURE_AUDIO_DEVICE="BlackHole 2ch"`. `GET /api/devices` lists input devices.
+The bar under the header marks which part of the service is happening:
+**The Word**, **Testimony**, **Announcements** or **Other**. Each click is timed on the
+service clock and shown in the strip below it.
+
+- **Spoken cues switch it for you.** When someone says "it's testimony time" or "a few
+  announcements", the section changes on its own (marked *heard*). Nobody announces the
+  Word, so **The Word is always a click**. Once it is on, spoken cues are ignored until
+  the operator clicks something else, because a sermon can mention "testimony" too. For
+  20 seconds after a click, cues are ignored as well, so the operator always wins.
+- **Testifier names.** During a testimony the name is picked up from what is said ("my
+  name is Grace Okafor", "come up Sister Grace"). Type in the name box to correct it, or
+  click a testimony in the strip to rename it later. **Next testifier** starts the next
+  testimony. A new name heard a minute or more into a testimony starts the next one
+  automatically.
+- **Document:** **Word doc** (`/api/document.docx`) and **Text** (`/api/document.txt`)
+  hold only the testimonies (numbered, each under its testifier's name) and the Word
+  (with the scriptures it mentions). Both are tidied into paragraphs. Once the final
+  transcript is ready they are rebuilt from it and saved as
+  `data/logs/<start>.final.document.docx` and `.txt`. The raw transcript of everything is
+  still under **Final transcript → Plain / Text**.
+
+### Feeding audio from the desk (or a mic)
+
+Any input the Mac sees works: a USB mic, an audio interface, or the mixer's USB out.
+`GET /api/devices` lists them; put the name in `.env` as
+`SCRIPTURE_AUDIO_DEVICE="Behringer UMC204HD"` (part of the name is enough). With no setting
+the Mac's default input is used. [BlackHole](https://existential.audio/blackhole/) is only
+needed to route audio from another app on the same Mac.
 
 ### Without a Mac / without audio
 

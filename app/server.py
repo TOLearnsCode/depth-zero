@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tempfile
 import threading
 import time
 from collections import deque
@@ -23,9 +24,11 @@ from pydantic import BaseModel
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
-from .offline import FINAL_SUFFIXES, post_service
+from .document import build_parts, to_document_text, to_docx
+from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service
 from .quotes import QuoteMatcher
 from .recorder import WavRecorder
+from .sections import KINDS, Section
 from .service_log import ServiceLog, fmt_elapsed
 from .transcribe import FakeTranscriber, merge_overlap
 
@@ -99,11 +102,44 @@ class Hub:
             "started_at": self.log.started_at,
             "post": self.post_public(),
             "recording": bool(self.recorder or self.last_recording),
+            "sections": self.log.sections.to_list(),
         }
 
     def post_public(self) -> dict:
         return {"state": self.post["state"], "error": self.post["error"],
                 "service": self.post["service"], "files": sorted(self.post["files"])}
+
+    def sections_changed(self) -> None:
+        self.log.save()
+        self.from_thread(self.to_operators({"type": "sections",
+                                            "sections": self.log.sections.to_list()}))
+
+    # -------------------------------------------------------------- document
+
+    def document_parts(self):
+        """(parts, source): from the final transcript if this service has one,
+        else from the live transcript."""
+        segs, marks, source = self.log.segments, self.log.markers(), "live"
+        wav = self.log.path(".wav")
+        files = self.post["files"]
+        if (self.post["state"] == "done" and wav and self.post["service"] == wav.stem
+                and ".transcript.jsonl" in files):
+            segs, source = load_segments(files[".transcript.jsonl"]), "final"
+            if ".markers.json" in files:
+                marks = load_markers(files[".markers.json"])
+        return build_parts(segs, self.log.sections.items, marks), source
+
+    def write_document(self, fmt: str) -> Path:
+        """Write the service document (.txt or .docx) next to the service log and
+        return its path."""
+        parts, source = self.document_parts()
+        title = self.log.document_title()
+        suffix = (".final" if source == "final" else "") + ".document." + fmt
+        path = self.log.path(suffix) or Path(tempfile.gettempdir()) / ("service.document." + fmt)
+        if fmt == "docx":
+            return to_docx(parts, path, title)
+        path.write_text(to_document_text(parts, title))
+        return path
 
     def _log_update(self, entries) -> None:
         msg = {"type": "log", "entries": [e.to_dict() for e in entries],
@@ -121,6 +157,10 @@ class Hub:
         seg = self.log.add_text(new_text, now)
         self.from_thread(self.to_operators({"type": "transcript", "text": new_text,
                                             "t": seg.end if seg else None}))
+        if seg:  # spoken cues: "it's testimony time", "my name is ..."
+            context = " ".join(list(self.transcript)[-(len(new_text.split()) + 8):])
+            if self.log.sections.cue(context, seg.start, seg.end):
+                self.sections_changed()
         suggestions = self.detector.feed(new_text, now=now)
         if not suggestions:
             return
@@ -212,15 +252,17 @@ class Hub:
         self.last_recording = r.path
         if transcribe and settings.post_transcribe and r.frames > settings.sample_rate:
             base = r.path.with_suffix("")
-            self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title())
+            self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title(),
+                            list(self.log.sections.items), self.log.document_title())
 
     # ----------------------------------------------------- post-service pass
 
-    def queue_post(self, wav: Path, base: Path, title: str | None = None) -> None:
+    def queue_post(self, wav: Path, base: Path, title: str | None = None,
+                   sections: list[Section] | None = None, doc_title: str | None = None) -> None:
         """Transcribe the whole recording in the background. Stopping again later
         re-runs it on the longer file (outputs are overwritten)."""
         with self._post_lock:
-            self._post_queue = [q for q in self._post_queue if q[0] != wav] + [(wav, base, title)]
+            self._post_queue = [q for q in self._post_queue if q[0] != wav] + [(wav, base, title, sections or [], doc_title)]
             if self._post_thread and self._post_thread.is_alive():
                 return
             self._post_thread = threading.Thread(target=self._post_worker, daemon=True,
@@ -232,11 +274,12 @@ class Hub:
             with self._post_lock:
                 if not self._post_queue:
                     return
-                wav, base, title = self._post_queue.pop(0)
+                wav, base, title, sections, doc_title = self._post_queue.pop(0)
             self.post = {"state": "running", "files": {}, "error": None, "service": wav.stem}
             self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
             try:
                 files = post_service(wav, base, self.detector.fresh(), self.post_transcribe, title)
+                files.update(self._final_documents(files, base, sections, doc_title))
                 self.post = {"state": "done", "files": files, "error": None, "service": wav.stem}
                 log.info("post-service transcript written: %s.*", base)
             except ImportError as e:
@@ -247,6 +290,28 @@ class Hub:
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
                              "error": f"{type(e).__name__}: {e}"}
             self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
+
+    @staticmethod
+    def _final_documents(files: dict, base: Path, sections, title) -> dict[str, Path]:
+        """<base>.document.txt/.docx from the final transcript (sections as they were
+        when the service stopped; downloading later picks up renamed testifiers)."""
+        parts = build_parts(load_segments(files[".transcript.jsonl"]), sections,
+                            load_markers(files[".markers.json"]))
+        out = {".document.txt": base.parent / (base.name + ".document.txt")}
+        out[".document.txt"].write_text(to_document_text(parts, title))
+        try:
+            out[".document.docx"] = to_docx(parts, base.parent / (base.name + ".document.docx"),
+                                            title)
+        except ImportError:
+            log.warning("python-docx not installed: no Word document")
+        return out
+
+    def section(self, kind: str, name: str = "") -> Section:
+        """Operator pressed a section button (or 'Next testifier')."""
+        self.log.ensure_started()
+        s = self.log.sections.begin(kind, self.log.elapsed(), name=name)
+        self.sections_changed()
+        return s
 
     def new_service(self) -> None:
         """'New service': finish the old recording (and transcribe it), restart the clock."""
@@ -414,6 +479,20 @@ def api_final(name: str):
                         content_disposition_type="inline" if name.endswith("txt") else "attachment")
 
 
+@app.get("/api/document.txt")
+def api_document_txt():
+    """The Word and the testimonies, formatted for reading (final transcript when ready)."""
+    return FileResponse(hub.write_document("txt"), media_type="text/plain",
+                        content_disposition_type="inline")
+
+
+@app.get("/api/document.docx")
+def api_document_docx():
+    path = hub.write_document("docx")
+    return FileResponse(path, filename=path.name, media_type=(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+
+
 @app.get("/api/recording.wav")
 def api_recording():
     path = hub.recorder.path if hub.recorder else hub.last_recording
@@ -468,6 +547,14 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
         return
     elif t == "inject":
         await asyncio.to_thread(hub.handle_text, msg.get("text", ""))
+        return
+    elif t == "section":  # The Word / Testimony / Announcements / Other / next testifier
+        if msg.get("kind") in KINDS:
+            hub.section(msg["kind"], msg.get("name", ""))
+        return
+    elif t == "rename":  # testifier's name typed by the operator
+        if hub.log.sections.rename(int(msg.get("id", 0)), msg.get("name", "")):
+            hub.sections_changed()
         return
     elif t == "reset":  # new service: clears everything and restarts the log clock
         hub.new_service()
