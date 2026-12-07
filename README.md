@@ -153,12 +153,19 @@ bash scripts/install_mac.sh          # needs Python 3.10+ from python.org first
 .venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000
 ```
 
-| Mac | What you get |
-|---|---|
-| Apple Silicon (M1–M4) | everything, fastest (MLX) |
-| Intel, macOS 10.15 Catalina or later | everything except paraphrase matching |
-| Intel, macOS 10.12 Sierra – 10.14 Mojave | the same, but after the service it can't skip silence and music, so the documents take longer (same words) |
-| Intel, macOS 10.11 or older | not supported; such Macs are too slow for speech recognition. Update macOS if the Mac allows it |
+To see which row a Mac is on: Apple menu → **About This Mac** (chip or processor, and
+the macOS version). The installer works this out by itself; the table is for planning.
+
+| Mac | macOS | Installs | What you get |
+|---|---|---|---|
+| Apple Silicon (M1–M4) | 13 Ventura or later (older: update first; every M-chip Mac can) | `requirements-mac.txt` (MLX) | everything, fastest; large-v3-turbo live and after the service |
+| Intel | 10.15 Catalina – 15 Sequoia | `requirements-intel.txt` (faster-whisper) | everything except paraphrase matching; small.en live, large-v3-turbo after the service |
+| Intel | 10.12 Sierra, 10.13 High Sierra, 10.14 Mojave | `requirements-intel-old.txt`, then `faster-whisper` without extras | the same, but after the service it can't skip silence and music, so the documents take longer (same words) |
+| Intel | 10.11 El Capitan or older | nothing; the installer stops | not supported: these Macs (about 2009 or older) are too slow for speech recognition. Check Software Update first; many can go to 10.13 |
+
+All versions need Python 3.10 or later from python.org (3.11 recommended); the installer
+says so if it is missing. Everything is installed from ready-made builds, so no Xcode or
+compiler is needed.
 
 An Intel Mac can't run the big model fast enough to keep up live, so the work is split:
 

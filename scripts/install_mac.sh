@@ -28,7 +28,11 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-if [ "$arch" = "arm64" ]; then
+if [ "$arch" = "arm64" ] && [ "$major" -lt 13 ]; then
+  echo "This M-chip Mac has macOS $ver; the speech engine (MLX) needs macOS 13 Ventura or later."
+  echo "Every M-chip Mac can update: Apple menu > System Settings > General > Software Update."
+  exit 1
+elif [ "$arch" = "arm64" ]; then
   kind=mlx
 elif [ "$major" -ge 11 ] || { [ "$major" -eq 10 ] && [ "$minor" -ge 15 ]; }; then
   kind=intel
