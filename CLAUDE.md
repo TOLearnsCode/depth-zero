@@ -114,6 +114,7 @@ app/
 scripts/
   build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
   build_index.py     embed every verse and write the FAISS index
+  install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine)
   transcribe_file.py post-service transcript of a recording (txt/srt/vtt/scriptures);
                      --live-sim reproduces the live windows for evaluate.py
   evaluate.py        score detector against labelled transcripts, sweep thresholds
@@ -156,6 +157,10 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
 - Thresholds live in `app/config.py`; tune them with `scripts/evaluate.py`, not by hand-editing code.
 
 ## Run (on the Mac)
+
+`bash scripts/install_mac.sh` picks the parts for the chip and macOS version
+(requirements-mac.txt / requirements-intel.txt / requirements-intel-old.txt for
+Intel on 10.12–10.14, which has no onnxruntime). By hand on an M-chip Mac:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate

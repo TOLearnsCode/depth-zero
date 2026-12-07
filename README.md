@@ -145,22 +145,20 @@ needed to route audio from another app on the same Mac.
 ### Running on an Intel Mac (next to OBS)
 
 The same app, same features, with a different speech engine
-(faster-whisper instead of MLX, chosen automatically):
+(faster-whisper instead of MLX, chosen automatically). One installer for every Mac:
+it checks the chip and macOS version and installs the right parts.
 
 ```bash
-pip install -r requirements-intel.txt   # instead of requirements-mac.txt
-python scripts/build_bible_db.py --translation KJV
-uvicorn app.server:app --host 0.0.0.0 --port 8000
+bash scripts/install_mac.sh          # needs Python 3.10+ from python.org first
+.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000
 ```
 
-Needs macOS 10.15 (Catalina) or later. On 10.13 / 10.14 one part (onnxruntime) has no
-build; install without it and the app still works, it just also transcribes the
-silence and music after the service (slower):
-
-```bash
-pip install -r requirements.txt sounddevice ctranslate2 av tokenizers huggingface-hub tqdm
-pip install --no-deps faster-whisper
-```
+| Mac | What you get |
+|---|---|
+| Apple Silicon (M1–M4) | everything, fastest (MLX) |
+| Intel, macOS 10.15 Catalina or later | everything except paraphrase matching |
+| Intel, macOS 10.12 Sierra – 10.14 Mojave | the same, but after the service it can't skip silence and music, so the documents take longer (same words) |
+| Intel, macOS 10.11 or older | not supported; such Macs are too slow for speech recognition. Update macOS if the Mac allows it |
 
 An Intel Mac can't run the big model fast enough to keep up live, so the work is split:
 

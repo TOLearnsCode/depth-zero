@@ -1,0 +1,11 @@
+-r requirements.txt
+# Intel Macs on macOS 10.12-10.14 (scripts/install_mac.sh handles this). Everything
+# faster-whisper needs except onnxruntime, which has no build before 10.15; then:
+#   pip install --no-deps faster-whisper
+# Without onnxruntime the after-service pass can't skip silence/music (slower, same words).
+sounddevice>=0.4.6
+ctranslate2>=4.0,<5
+av>=11
+tokenizers>=0.13,<1
+huggingface-hub>=0.21
+tqdm
