@@ -18,21 +18,86 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 
 ![Display](docs/display-screen.png)
 
+## What it does
+
+1. **Listens** to the service through the desk feed (or a mic) and writes down what is said.
+2. **Spots scripture**: a reference that is announced ("turn with me to Romans 8:28"), a
+   verse that is read or quoted, or a verse that is paraphrased.
+3. **Suggests** the verse on the operator panel, best match first. Nothing goes on screen
+   until the operator clicks **Send live**.
+4. **Shows** it full screen on `/display` (every Mac that opens it) and in ProPresenter.
+5. **Records** the service and, after **Stop**, writes a clean transcript and a
+   **service document** with the Word and each testimony under the testifier's name.
+6. **Saves** everything in one dated folder per service, ready to download or share.
+
+## How to run a Sunday service (operator)
+
+Before the service:
+
+1. Turn on the Mac with the desk feed plugged in and open the app (see Install below).
+2. Open <http://localhost:8000/> on that Mac, or from a phone or laptop on the same
+   Wi-Fi at `http://<mac-name>.local:8000/`.
+3. On each screen that shows scripture, open `/display` and double-click for full screen.
+4. Check the date at the top is today's. If the last service is still showing, click
+   **New service**.
+
+During the service:
+
+1. Click **Start listening**. The level bar moves when sound comes in and the clock starts.
+2. When the pastor starts preaching, click **The Word**. Testimony and announcement times
+   usually switch on their own when they are announced; click the button if not.
+3. During testimonies, check the name in the **Testifier's name** box; type to correct it.
+   Click **Next testifier** when the next person comes up.
+4. When a verse is suggested, check it in the preview and click **Send live** (or press
+   **Enter**). **Clear screen** (**Esc**) takes it off. **◀ verse / verse ▶** step through
+   the passage while it is being read.
+5. A verse that wasn't suggested: type it in the **Look up** box above the preview and click **Find** (e.g. `John 3:16`).
+
+After the service:
+
+1. Click **Listening — stop**. The full transcript is written in the background (a few minutes on an
+   M-chip Mac, longer on an Intel Mac); keep the app open until it is done.
+2. Click **Download folder** for everything (add **+ audio** for the recording). A copy is
+   also kept in `~/Documents/Service Transcriptions/`.
+3. Next week, click **New service** before starting.
+
+To practise without a service, type sentences into **Rehearse** at the bottom of the panel.
+
 See [CLAUDE.md](CLAUDE.md) for the architecture, build order and conventions.
 
-## Quick start (Mac)
+## Install (once per Mac)
+
+1. Install Python 3.11 from <https://www.python.org/downloads/macos/>.
+2. Download this project, open Terminal in its folder and run:
+
+```bash
+bash scripts/install_mac.sh
+```
+
+It checks the chip and macOS version, installs the right parts (see
+[the table](#running-on-an-intel-mac-next-to-obs)), downloads the KJV and prepares it.
+
+## Start the app
+
+```bash
+cp .env.example .env          # once: pick the audio device, ProPresenter, thresholds
+.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000
+```
+
+- Operator panel: <http://localhost:8000/>
+- Display: <http://localhost:8000/display>. Open it on the projector output and double-click for full screen.
+
+The first Start downloads the speech model once (about 1.6 GB on an M-chip Mac, 500 MB
+plus 1.6 GB on Intel), so do that before the first Sunday.
+
+By hand instead of the installer (M-chip Mac):
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-mac.txt
 python scripts/build_bible_db.py --translation KJV   # public-domain KJV -> data/bible.sqlite
 python scripts/build_index.py                        # verse embeddings -> data/verses.faiss
-cp .env.example .env                                 # pick audio device, thresholds, ProPresenter
-uvicorn app.server:app --host 0.0.0.0 --port 8000
 ```
-
-- Operator panel: <http://localhost:8000/>
-- Display: <http://localhost:8000/display>. Open it on the projector output and double-click for full screen.
 
 Keys in the panel: **Enter** sends the selected suggestion live, **Esc** clears the screen,
 **↑/↓** move through suggestions, **←/→** step to the previous or next verse.
