@@ -34,12 +34,13 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 
 Before the service:
 
-1. Turn on the Mac with the desk feed plugged in and open the app (see Install below).
-2. Open <http://localhost:8000/> on that Mac, or from a phone or laptop on the same
-   Wi-Fi at `http://<mac-name>.local:8000/`.
-3. On each screen that shows scripture, open `/display` and double-click for full screen.
-4. Check the date at the top is today's. If the last service is still showing, click
-   **New service**.
+1. Turn on the Mac with the desk feed plugged in and double-click **Scripture** (in the
+   Dock or Applications). The panel opens in its own window. From a phone or laptop on
+   the same Wi-Fi, open `http://<mac-name>.local:8000/`.
+2. Check the **ProPresenter** pill at the top is green. If not, click it (see
+   [ProPresenter](#propresenter)).
+3. Check the date at the top is today's. If the last service is still showing, use
+   **Menu → New service**.
 
 During the service:
 
@@ -48,18 +49,19 @@ During the service:
    usually switch on their own when they are announced; click the button if not.
 3. During testimonies, check the name in the **Testifier's name** box; type to correct it.
    Click **Next testifier** when the next person comes up.
-4. When a verse is suggested, check it in the preview and click **Send live** (or press
-   **Enter**). **Clear screen** (**Esc**) takes it off. **◀ verse / verse ▶** step through
-   the passage while it is being read.
+4. When a verse is suggested, click it, check it on the right and click **Send live** (or
+   press **Enter**). **Clear** (**Esc**) takes it off. **Prev / Next** (**← / →**) step
+   through the passage while it is being read.
 5. A verse that wasn't suggested: type it in the **Look up** box above the preview and click **Find** (e.g. `John 3:16`).
 
 After the service:
 
-1. Click **Listening — stop**. The full transcript is written in the background (a few minutes on an
+1. Click **Stop**. The full transcript is written in the background (a few minutes on an
    M-chip Mac, longer on an Intel Mac); keep the app open until it is done.
-2. Click **Download folder** for everything (add **+ audio** for the recording). A copy is
+2. **Menu → Download folder** for everything (add **+ audio** for the recording). A copy is
    also kept in `~/Documents/Service Transcriptions/`.
-3. Next week, click **New service** before starting.
+3. **Menu → Quit Scripture** when you're finished (it waits until the transcript is done).
+4. Next week, use **Menu → New service** before starting.
 
 To practise without a service, type sentences into **Rehearse** at the bottom of the panel.
 
@@ -67,25 +69,36 @@ See [CLAUDE.md](CLAUDE.md) for the architecture, build order and conventions.
 
 ## Install (once per Mac)
 
-1. Install Python 3.11 from <https://www.python.org/downloads/macos/>.
-2. Download this project, open Terminal in its folder and run:
+Open Terminal and paste:
 
 ```bash
-bash scripts/install_mac.sh
+curl -fsSL https://raw.githubusercontent.com/tolearnscode/depth-zero/main/install.sh | bash
 ```
+
+That's all: it downloads the app to `~/Scripture`, fetches its own Python, and asks two
+questions (Return = put it in the Dock). Paste the same line again to update.
+
+Or, with the project folder already on the Mac: double-click **Install Scripture.command**
+(if macOS says it can't be opened, right-click it → **Open**).
 
 It checks the chip and macOS version, installs the right parts (see
 [the table](#running-on-an-intel-mac-next-to-obs)), downloads the KJV and prepares it.
+Then it makes the **Scripture** app in Applications and asks whether to put it in the
+Dock and open it at login. Run it again to update; if the project folder moves, run it
+again (or `bash scripts/make_app.sh`) so the icon points at the new place.
 
 ## Start the app
 
-```bash
-cp .env.example .env          # once: pick the audio device, ProPresenter, thresholds
-.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000
-```
+Double-click **Scripture**. It starts in the background and opens the operator panel in
+its own window (Chrome or Edge; otherwise the default browser). The first time, allow the
+microphone when macOS asks. **Menu → Quit Scripture** stops it.
 
 - Operator panel: <http://localhost:8000/>
-- Display: <http://localhost:8000/display>. Open it on the projector output and double-click for full screen.
+- Backup display: <http://localhost:8000/display> (or **Menu → Open backup display**).
+  Double-click for full screen; `?bg=glow` or `?bg=none` changes the background.
+- Settings that aren't in the panel (audio device, thresholds) go in `.env`
+  (`cp .env.example .env`). Server output goes to `data/logs/server.log`.
+- By hand: `.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000`.
 
 The first Start downloads the speech model once (about 1.6 GB on an M-chip Mac, 500 MB
 plus 1.6 GB on Intel), so do that before the first Sunday.
@@ -213,10 +226,8 @@ The same app, same features, with a different speech engine
 (faster-whisper instead of MLX, chosen automatically). One installer for every Mac:
 it checks the chip and macOS version and installs the right parts.
 
-```bash
-bash scripts/install_mac.sh          # needs Python 3.10+ from python.org first
-.venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000
-```
+Paste the install line above into Terminal (or double-click **Install Scripture.command**),
+then open **Scripture**.
 
 To see which row a Mac is on: Apple menu → **About This Mac** (chip or processor, and
 the macOS version). The installer works this out by itself; the table is for planning.
@@ -280,10 +291,21 @@ open -na "Google Chrome" --args --kiosk http://<sound-desk-mac>.local:8000/displ
 
 ### ProPresenter
 
-1. In ProPresenter 7.9 or later, turn on **Settings → Network → Enable Network** and note the port.
-2. Create a Message named `Scripture` whose text contains the tokens `{Text}` and `{Reference}`.
-3. Set `SCRIPTURE_PROPRESENTER_ENABLED=true` and set the host and port in `.env`.
-   To show verses on the stage display only, set `SCRIPTURE_PROPRESENTER_MODE=stage`.
+Verses go to the screens through a ProPresenter **Message** called `Scripture`
+(ProPresenter's Bible panel can't be controlled from outside). The app sets it up for you:
+
+1. In ProPresenter 7.9 or later, turn on **Settings → Network → Enable Network**.
+2. In the operator panel, open **Menu → Connect ProPresenter** (or click the ProPresenter pill):
+   1. **Find ProPresenter**: "This Mac" or the other Mac's IP. Leave the port empty and the
+      app tries the usual ones.
+   2. **Choose how verses look**: pick the theme your Bible slides use. The app creates (or
+      updates) the `Scripture` message with the tokens `{Text}` and `{Reference}`.
+   3. **Send test verse**: John 3:16 shows for 8 seconds.
+
+It's saved in `data/propresenter.json` and reconnects on the next start. If the test verse
+doesn't show, the audience Look probably hides Messages (**Screens → Edit Looks**); the dialog
+warns about this. Setting `SCRIPTURE_PROPRESENTER_ENABLED=true` with a host and port in `.env`
+still works; to show verses on the stage display only, set `SCRIPTURE_PROPRESENTER_MODE=stage`.
 
 ### Tuning on real services
 

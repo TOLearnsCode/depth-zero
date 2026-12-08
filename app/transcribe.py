@@ -177,3 +177,23 @@ def merge_overlap(prev: list[str], new: list[str], max_overlap: int = 30, min_ma
                     return new[s + k:]
         return new
     return new[best_end:]
+
+
+class LiveStepper:
+    """One live window -> the new words, with Whisper prompted by what was just said.
+
+    Shared by the live pipeline and `transcribe_file.py --live-sim`, so a simulated
+    run (used by evaluate.py to tune thresholds) sees exactly what the live one does.
+    """
+
+    def __init__(self, transcriber, base_prompt: str = ""):
+        self.transcriber = transcriber
+        self.base_prompt = base_prompt
+        self.prev: list[str] = []
+
+    def step(self, window, recent: str) -> list[str]:
+        prompt = f"{self.base_prompt} {recent}".strip()
+        words = self.transcriber.transcribe(window, prompt=prompt).split()
+        new = merge_overlap(self.prev, words)
+        self.prev = (self.prev + new)[-60:]
+        return new

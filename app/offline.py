@@ -116,12 +116,14 @@ FINAL_SUFFIXES = (".txt", ".plain.txt", ".srt", ".vtt", ".scriptures.txt", ".scr
 
 
 def load_segments(path: Path) -> list[Segment]:
-    """Read a <base>.transcript.jsonl written by write_outputs."""
+    """Read a .transcript.jsonl: the final one from write_outputs ({t, start, text}),
+    the live one from ServiceLog ({start, end, text}) or --live-sim ({t, text})."""
     out = []
     for line in Path(path).read_text().splitlines():
         if line.strip():
             d = json.loads(line)
-            out.append(Segment(d.get("start", d["t"]), d["t"], d["text"]))
+            end = d["end"] if "end" in d else d["t"]
+            out.append(Segment(d.get("start", end), end, d["text"]))
     return out
 
 

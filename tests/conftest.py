@@ -15,6 +15,8 @@ def _export_dir(tmp_path, monkeypatch):
     """Never write service folders into the real ~/Documents from tests."""
     from app.config import settings
     monkeypatch.setattr(settings, "export_dir", tmp_path / "exports")
+    # ...nor save a ProPresenter connection into the real data/ folder.
+    monkeypatch.setattr(settings, "propresenter_config_path", tmp_path / "propresenter.json")
 
 
 @pytest.fixture(scope="session")

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import statistics
 import sys
 from dataclasses import dataclass
@@ -31,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.bible import Bible  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.detector import Detector  # noqa: E402
-from app.quotes import QuoteMatcher  # noqa: E402
+from app.offline import load_segments  # noqa: E402
 from app.references import ReferenceSpotter  # noqa: E402
 
 
@@ -59,7 +58,8 @@ def load_labels(path: Path) -> list[Label]:
 
 
 def load_transcript(path: Path) -> list[tuple[float, str]]:
-    return [(d["t"], d["text"]) for d in map(json.loads, path.read_text().splitlines()) if d]
+    """Live (<start>.transcript.jsonl) or final (.final.transcript.jsonl) transcript."""
+    return [(s.end, s.text) for s in load_segments(path)]
 
 
 def run(detector: Detector, transcript: list[tuple[float, str]]) -> list[tuple[float, dict]]:
@@ -111,8 +111,7 @@ def main() -> None:
     if args.semantic:
         from app.semantic import SemanticMatcher
         semantic = SemanticMatcher.from_settings(bible, settings)
-    det = Detector(bible, QuoteMatcher(bible, settings.quote_min_score, settings.quote_min_words),
-                   semantic, suggest_threshold=0.0, cooldown=settings.suggestion_cooldown_seconds)
+    det = Detector.from_settings(bible, settings, semantic, suggest_threshold=0.0)
 
     all_hits, all_labels = [], []
     offset = 0.0

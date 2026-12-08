@@ -24,8 +24,9 @@ function handle(m) {
     case "suggestions":
       const keys = new Set(m.items.map((i) => i.key));
       state.suggestions = [...m.items, ...state.suggestions.filter((s) => !keys.has(s.key))].slice(0, 30);
-      renderSuggestions();
+      // select() re-renders the list, so render only once
       if (!selected || selected.confidence < m.items[0].confidence) select(m.items[0]);
+      else renderSuggestions();
       break;
     case "live": renderLive(m.live); break;
     case "lookup": if (m.item) select(m.item); else flash($("lookup")); break;
@@ -67,7 +68,7 @@ function renderSuggestions() {
   const box = $("suggestions");
   box.innerHTML = "";
   if (!state.suggestions.length) {
-    box.innerHTML = '<div class="card empty">Suggestions appear here as verses are detected.</div>';
+    box.innerHTML = `<div class="card empty">${state.listening ? "Listening… verses will appear here" : "Press Start listening to begin"}</div>`;
     return;
   }
   for (const s of state.suggestions) {
@@ -100,7 +101,7 @@ function select(s) {
 
 function renderLive(live) {
   const l = $("live");
-  if (!live) { l.className = "card live-card empty"; l.textContent = "Nothing on screen."; return; }
+  if (!live) { l.className = "card live-card empty"; l.textContent = "Nothing showing"; return; }
   l.className = "card live-card";
   l.innerHTML = `<div class="ref">${esc(live.reference)}${live.time ? ` <small class="when">at ${live.time}</small>` : ""}</div><div>${esc(live.text)}</div>`;
 }
@@ -201,6 +202,7 @@ function renderListening() {
   const b = $("listen");
   b.textContent = state.listening ? "Listening — stop" : "Start listening";
   b.classList.toggle("on", state.listening);
+  if (!state.suggestions.length) renderSuggestions();
 }
 
 function sendLive() { if (selected) send({ type:"send_live", item:selected }); }
@@ -231,6 +233,7 @@ $("inject-form").onsubmit = (e) => { e.preventDefault(); send({ type:"inject", t
 
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
+  if (document.getElementById("pp-dialog").open) return;  // keys belong to the dialog
   if (e.key === "Enter") { e.preventDefault(); sendLive(); }
   else if (e.key === "Escape") send({ type:"clear" });
   else if (e.key === "ArrowRight") $("nudge-fwd").click();
@@ -241,6 +244,113 @@ document.addEventListener("keydown", (e) => {
     if (n) { e.preventDefault(); select(n); }
   }
 });
+
+document.addEventListener("click", (e) => {
+  const menu = $("export-menu");
+  if (!menu || !menu.open) return;
+  if (!menu.contains(e.target) || e.target.closest("a, #reset")) menu.open = false;
+});
+
+(function initTheme() {
+  const btn = $("theme-toggle");
+  if (!btn) return;
+  const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  const current = () => {
+    const t = document.documentElement.getAttribute("data-theme");
+    if (t === "light" || t === "dark") return t;
+    return mq && mq.matches ? "dark" : "light";
+  };
+  const syncLabel = () => {
+    const dark = current() === "dark";
+    btn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    btn.setAttribute("aria-pressed", String(dark));
+  };
+  btn.onclick = () => {
+    const next = current() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("scripture-theme", next); } catch (e) {}
+    syncLabel();
+  };
+  if (mq && mq.addEventListener) mq.addEventListener("change", syncLabel);
+  syncLabel();
+})();
+
+// ---- Connect ProPresenter (Menu, or click the ProPresenter pill)
+const ppDlg = $("pp-dialog");
+const api = (path, body) => fetch(path, { method: body === undefined ? "GET" : "POST",
+  headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+}).then((r) => r.json());
+function ppMsg(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function ppThemes(themes, current) {
+  const sel = $("pp-theme"); sel.innerHTML = "";
+  for (const t of themes) {
+    const o = document.createElement("option"); o.value = t.uuid; o.textContent = t.name; o.dataset.index = t.index;
+    if (current && current.uuid === t.uuid) o.selected = true;
+    sel.append(o);
+  }
+  $("pp-step2").hidden = false;
+  if (!themes.length) ppMsg("pp-setup-msg", "ProPresenter didn't list any themes. Make one in the Theme Editor first.", "bad");
+}
+async function ppOpen() {
+  document.getElementById("export-menu").open = false;
+  const cfg = await api("/api/propresenter").catch(() => ({}));
+  const here = !cfg.host || cfg.host === "127.0.0.1";
+  document.querySelector(`input[name=pp-where][value=${here ? "here" : "other"}]`).checked = true;
+  $("pp-host").hidden = here; $("pp-host").value = here ? "" : cfg.host;
+  $("pp-port").value = cfg.port || "";
+  ["pp-connect-msg", "pp-setup-msg", "pp-test-msg"].forEach((id) => ppMsg(id, ""));
+  $("pp-step2").hidden = $("pp-step3").hidden = !cfg.connected;
+  ppDlg.showModal();
+  if (cfg.connected) ppConnect();
+}
+async function ppConnect() {
+  const other = document.querySelector("input[name=pp-where]:checked").value === "other";
+  const host = other ? $("pp-host").value.trim() : "127.0.0.1";
+  if (other && !host) { ppMsg("pp-connect-msg", "Type the other Mac's IP address (ProPresenter shows it in Settings → Network).", "bad"); return; }
+  const port = parseInt($("pp-port").value, 10) || null;
+  ppMsg("pp-connect-msg", "Looking for ProPresenter…");
+  const r = await api("/api/propresenter/connect", { host, port }).catch(() => ({ error: "The app didn't answer." }));
+  if (!r.connected) { ppMsg("pp-connect-msg", r.error, "bad"); $("pp-step2").hidden = $("pp-step3").hidden = true; return; }
+  $("pp-port").value = r.port;
+  ppMsg("pp-connect-msg", `Connected to ${r.name || "ProPresenter"} on port ${r.port}.`, "ok");
+  ppThemes(r.themes || [], r.theme);
+  $("pp-step3").hidden = !r.theme;
+}
+async function ppSetup() {
+  const o = $("pp-theme").selectedOptions[0]; if (!o) return;
+  ppMsg("pp-setup-msg", "Setting up the Scripture message…");
+  const r = await api("/api/propresenter/setup", { uuid: o.value, name: o.textContent, index: +o.dataset.index || 0 });
+  if (!r.ok) { ppMsg("pp-setup-msg", r.error, "bad"); return; }
+  ppMsg("pp-setup-msg", (r.result === "created" ? "Scripture message created" : "Scripture message updated")
+    + ` with “${o.textContent}”.` + (r.warnings.length ? " " + r.warnings.join(" ") : ""), r.warnings.length ? "warn" : "ok");
+  $("pp-step3").hidden = false;
+}
+async function ppTest() {
+  ppMsg("pp-test-msg", "Sending…");
+  const r = await api("/api/propresenter/test", {});
+  if (!r.ok) { ppMsg("pp-test-msg", r.error, "bad"); return; }
+  ppMsg("pp-test-msg", "Sent. Check the screens: John 3:16 should be showing." + (r.warnings.length ? " " + r.warnings.join(" ") : ""), r.warnings.length ? "warn" : "ok");
+}
+$("pp-open").onclick = ppOpen;
+$("chip-pp").onclick = ppOpen;
+$("chip-pp").style.cursor = "pointer";
+$("chip-pp").tabIndex = 0;
+$("chip-pp").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ppOpen(); } };
+document.querySelectorAll("input[name=pp-where]").forEach((r) => (r.onchange = () => {
+  $("pp-host").hidden = r.value === "here" ? r.checked : !r.checked; if (!$("pp-host").hidden) $("pp-host").focus();
+}));
+$("pp-connect").onclick = ppConnect;
+$("pp-setup").onclick = ppSetup;
+$("pp-test").onclick = ppTest;
+$("quit").onclick = async () => {
+  document.getElementById("export-menu").open = false;
+  if (!confirm("Quit Scripture? Open it again from the Scripture icon.")) return;
+  const r = await api("/api/quit", {}).catch(() => ({ ok: true }));
+  if (!r.ok) { alert(r.error); return; }
+  document.body.innerHTML = '<p style="font:16px/1.5 var(--font-sans);padding:48px;text-align:center">'
+    + "Scripture has closed. You can close this window.</p>";
+};
+$("pp-off").onclick = async () => { await api("/api/propresenter/disconnect", {}); ppDlg.close(); };
 
 renderSuggestions();
 connect();

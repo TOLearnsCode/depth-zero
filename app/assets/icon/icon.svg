@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Primary tile gradient: deep royal blue anchored on #1D4ED8 -->
+    <linearGradient id="bgGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="48%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+
+    <!-- Subtle radial top glow for macOS dimensional depth -->
+    <radialGradient id="topGlow" cx="512" cy="140" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#1D4ED8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle rim highlight for crisp separation on both dark and light Docks -->
+    <linearGradient id="rimGrad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="35%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Open book page gradients (warm off-white #F7F7F5 with subtle crease shading) -->
+    <linearGradient id="leftPageGrad" x1="248" y1="476" x2="502" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="70%" stop-color="#F7F7F5"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+
+    <linearGradient id="rightPageGrad" x1="776" y1="476" x2="522" y2="752" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F7F5"/>
+      <stop offset="68%" stop-color="#E8EEF8"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+
+    <!-- Warm amber sound wave gradient (echoes church screen warmth) -->
+    <linearGradient id="waveGrad" x1="512" y1="258" x2="512" y2="466" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A"/>
+      <stop offset="48%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+
+    <!-- macOS icon tile drop shadow (stays safely inside the 100px transparent margin) -->
+    <filter id="tileShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#090D1F" flood-opacity="0.28"/>
+    </filter>
+
+    <!-- Soft glyph elevation shadow -->
+    <filter id="glyphShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#0F172A" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+
+  <!-- macOS squircle tile (824x824 centered in 1024x1024 canvas, 185px corner radius) -->
+  <g filter="url(#tileShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#bgGrad)"/>
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#topGlow)"/>
+    <rect x="102" y="102" width="820" height="820" rx="183" ry="183" fill="none" stroke="url(#rimGrad)" stroke-width="4"/>
+  </g>
+
+  <!-- Unified glyph: Live audio waveform rising from an open book -->
+  <g filter="url(#glyphShadow)">
+    <!-- 3-bar symmetric live audio waveform -->
+    <rect x="394" y="328" width="50" height="118" rx="25" ry="25" fill="url(#waveGrad)"/>
+    <rect x="487" y="258" width="50" height="208" rx="25" ry="25" fill="url(#waveGrad)"/>
+    <rect x="580" y="328" width="50" height="118" rx="25" ry="25" fill="url(#waveGrad)"/>
+
+    <!-- Open book: left page -->
+    <path d="M 274 478
+             C 346 472, 434 488, 496 524
+             C 500 526, 502 530, 502 535
+             L 502 742
+             C 502 750, 494 754, 487 751
+             C 424 720, 342 708, 274 710
+             C 260 710, 248 699, 248 685
+             L 248 504
+             C 248 490, 260 479, 274 478 Z"
+          fill="url(#leftPageGrad)"/>
+
+    <!-- Open book: right page -->
+    <path d="M 750 478
+             C 678 472, 590 488, 528 524
+             C 524 526, 522 530, 522 535
+             L 522 742
+             C 522 750, 530 754, 537 751
+             C 600 720, 682 708, 750 710
+             C 764 710, 776 699, 776 685
+             L 776 504
+             C 776 490, 764 479, 750 478 Z"
+          fill="url(#rightPageGrad)"/>
+  </g>
+</svg>

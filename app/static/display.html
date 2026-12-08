@@ -5,18 +5,99 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scripture — Display</title>
 <style>
-  html, body { margin:0; height:100%; background:#000; color:#fff; overflow:hidden; cursor:none; }
-  #stage { position:absolute; inset:6vh 7vw; display:flex; flex-direction:column; justify-content:center;
-           opacity:0; transition:opacity .45s ease; }
-  #stage.show { opacity:1; }
-  #text { font-family: Georgia, "Times New Roman", serif; line-height:1.3; text-align:center;
-          text-shadow:0 2px 12px rgba(0,0,0,.6); }
-  #ref { margin-top:3vh; text-align:center; font:600 3.6vh/1 -apple-system, "Segoe UI", sans-serif;
-         letter-spacing:.04em; color:#d8c690; }
-  #hint { position:fixed; bottom:12px; right:16px; color:#333; font:12px sans-serif; }
+  :root {
+    --bg: #1a0606;
+    --fg: #fbf8f3;
+    --ref: #f1dcae;
+    --ref-rule: rgba(241, 220, 174, 0.5);
+    --hint: rgba(255, 255, 255, 0.35);
+    --shade: rgba(0, 0, 0, 0.42);  /* darkens the photo so the verse stays readable */
+    --font-verse: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg) center / cover no-repeat;
+    color: var(--fg);
+    overflow: hidden;
+    cursor: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  #stage {
+    position: absolute;
+    inset: 7vh 8vw;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    opacity: 0;
+    transition: opacity 0.45s ease;
+  }
+  /* Background photo (pick with ?bg=waves|glow|none), dimmed by a soft vignette. */
+  body.bg-waves { background-image: url("/static/backgrounds/waves.jpg"); }
+  body.bg-glow  { background-image: url("/static/backgrounds/glow.jpg"); }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background: radial-gradient(ellipse at center, var(--shade), rgba(0, 0, 0, 0.55));
+  }
+  body.bg-glow { --shade: rgba(0, 0, 0, 0.12); }  /* already dark: shade it less */
+  body.bg-none::before { display: none; }
+  #stage, #hint { z-index: 1; }
+  #stage.show { opacity: 1; }
+  #text {
+    font-family: var(--font-verse);
+    line-height: 1.38;
+    text-align: center;
+    text-wrap: balance;
+    font-kerning: normal;
+    max-width: 100%;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+  }
+  #ref {
+    margin-top: 3vh;
+    padding-top: 2.2vh;
+    position: relative;
+    text-align: center;
+    font-family: var(--font-ui);
+    font-weight: 600;
+    font-size: clamp(18px, 3.4vh, 44px);
+    line-height: 1.1;
+    letter-spacing: 0.06em;
+    color: var(--ref);
+  }
+  #ref:not(:empty)::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 48px;
+    height: 1px;
+    background: var(--ref-rule);
+  }
+  #hint {
+    position: fixed;
+    bottom: 14px;
+    right: 18px;
+    color: var(--hint);
+    font: 12px/1 var(--font-ui);
+    letter-spacing: 0.02em;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #stage { transition: none; }
+  }
 </style>
 </head>
 <body>
+<script>
+  // Background: /display (red waves), /display?bg=glow (orange glow), /display?bg=none (plain).
+  document.body.className = "bg-" + (new URLSearchParams(location.search).get("bg") || "waves");
+</script>
 <div id="stage"><div id="text"></div><div id="ref"></div></div>
 <div id="hint">Double-click for full screen</div>
 <script>

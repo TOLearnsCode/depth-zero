@@ -32,16 +32,13 @@ from app.transcript import fmt_elapsed  # noqa: E402
 def build_detector(semantic: bool):
     from app.bible import Bible
     from app.detector import Detector
-    from app.quotes import QuoteMatcher
 
     bible = Bible(settings.db_path)
     sem = None
     if semantic:
         from app.semantic import SemanticMatcher
         sem = SemanticMatcher.from_settings(bible, settings)
-    return Detector(bible, QuoteMatcher(bible, settings.quote_min_score, settings.quote_min_words),
-                    sem, suggest_threshold=settings.auto_suggest_threshold,
-                    cooldown=settings.suggestion_cooldown_seconds)
+    return Detector.from_settings(bible, settings, sem)
 
 
 def full(audio: Path, out_base: Path, semantic: bool, title: str | None) -> None:
@@ -61,22 +58,16 @@ def full(audio: Path, out_base: Path, semantic: bool, title: str | None) -> None
 
 def live_sim(audio: Path, out: Path) -> None:
     from app.audio import file_windows, rms
-    from app.transcribe import make_transcriber, merge_overlap
+    from app.transcribe import LiveStepper, make_transcriber
 
-    tr = make_transcriber()
-    prev: list[str] = []
-    history: list[str] = []
+    stepper = LiveStepper(make_transcriber(), settings.whisper_prompt)
     with out.open("w") as f:
         for t, window in file_windows(str(audio), settings.sample_rate,
                                       settings.window_seconds, settings.hop_seconds):
             if rms(window) < settings.silence_rms:
                 continue
-            prompt = f"{settings.whisper_prompt} {' '.join(history[-30:])}".strip()
-            words = tr.transcribe(window, prompt=prompt).split()
-            new = merge_overlap(prev, words)
-            prev = (prev + new)[-60:]
+            new = stepper.step(window, " ".join(stepper.prev[-30:]))
             if new:
-                history.extend(new)
                 f.write(json.dumps({"t": round(t, 2), "text": " ".join(new)}) + "\n")
                 print(f"[{fmt_elapsed(t)}] {' '.join(new)}")
     print(f"Wrote {out}")

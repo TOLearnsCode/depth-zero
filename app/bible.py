@@ -78,7 +78,6 @@ class Bible:
         self.translation = meta.get("translation", "?")
         self.verses: list[Verse] = [Verse(*r) for r in rows]
         self.by_id: dict[int, Verse] = {v.id: v for v in self.verses}
-        self.position: dict[int, int] = {v.id: i for i, v in enumerate(self.verses)}
 
     def __len__(self) -> int:
         return len(self.verses)

@@ -7,6 +7,7 @@ thread and talks to the operator panel and display over WebSockets.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import tempfile
@@ -29,11 +30,10 @@ from .detector import Detector, Suggestion
 from .document import build_parts, to_document_text, to_docx
 from .package import Sources, safe, save_folder, zip_folder
 from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service
-from .quotes import QuoteMatcher
 from .recorder import WavRecorder
 from .sections import KINDS, Section
 from .service_log import ServiceLog, fmt_elapsed
-from .transcribe import FakeTranscriber, merge_overlap
+from .transcribe import FakeTranscriber, LiveStepper
 
 log = logging.getLogger("scripture")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -71,14 +71,15 @@ class Hub:
     # ---------------------------------------------------------------- sending
 
     async def _send(self, clients: set[WebSocket], msg: dict) -> None:
-        dead = []
-        for ws in list(clients):
-            try:
-                await ws.send_json(msg)
-            except Exception:  # noqa: BLE001
-                dead.append(ws)
-        for ws in dead:
-            clients.discard(ws)
+        targets = list(clients)
+        if not targets:
+            return
+        payload = json.dumps(msg)
+        results = await asyncio.gather(*(ws.send_text(payload) for ws in targets),
+                                       return_exceptions=True)
+        for ws, r in zip(targets, results):
+            if isinstance(r, Exception):
+                clients.discard(ws)
 
     async def to_operators(self, msg: dict) -> None:
         await self._send(self.operators, msg)
@@ -199,7 +200,7 @@ class Hub:
                                            settings.window_seconds, settings.hop_seconds,
                                            sink=self._record)
                 windows = iter(self._audio)
-            prev: list[str] = []
+            stepper = LiveStepper(transcriber, settings.whisper_prompt)
             last_level = 0.0
             for window in windows:
                 if self._stop.is_set():
@@ -209,11 +210,7 @@ class Hub:
                     self.from_thread(self.to_operators({"type": "level", "rms": self._audio.level}))
                 if not settings.fake_transcriber and rms(window) < settings.silence_rms:
                     continue
-                recent = " ".join(list(self.transcript)[-30:])
-                prompt = f"{settings.whisper_prompt} {recent}".strip()
-                words = transcriber.transcribe(window, prompt=prompt).split()
-                new = merge_overlap(prev, words)
-                prev = (prev + new)[-60:]
+                new = stepper.step(window, " ".join(list(self.transcript)[-30:]))
                 self.handle_text(" ".join(new))
         except Exception as e:  # noqa: BLE001
             log.exception("pipeline stopped")
@@ -409,7 +406,7 @@ class Hub:
         entry = self.log.went_live(item)
         self.live["time"] = fmt_elapsed(entry.live_at[-1])
         await self.to_operators({"type": "log", "entries": [entry.to_dict()],
-                                 "started_at": self.log.started_at})
+                                 "date": self.log.date_label(), "started_at": self.log.started_at})
         await self.to_displays({"type": "live", **self.live})
         await self.to_operators({"type": "live", "live": self.live})
         if self.propresenter:
@@ -438,7 +435,6 @@ hub = Hub()
 def build_detector() -> Detector:
     bible = Bible(settings.db_path)
     hub.status["translation"] = bible.translation
-    quotes = QuoteMatcher(bible, settings.quote_min_score, settings.quote_min_words)
     semantic = None
     if settings.semantic_enabled:
         try:
@@ -449,9 +445,25 @@ def build_detector() -> Detector:
         except ImportError as e:
             log.warning("Paraphrase matching disabled (%s): references and quotes still "
                         "work. It needs requirements-mac.txt (not installed on Intel Macs).", e)
-    return Detector(bible, quotes, semantic, suggest_threshold=settings.auto_suggest_threshold,
-                    cooldown=settings.suggestion_cooldown_seconds,
-                    semantic_top_k=settings.semantic_top_k)
+    return Detector.from_settings(bible, settings, semantic)
+
+
+def load_pp_config() -> dict | None:
+    """Host/port/theme saved by Menu > Connect ProPresenter, or None."""
+    try:
+        cfg = json.loads(Path(settings.propresenter_config_path).read_text())
+        return cfg if cfg.get("host") and cfg.get("port") else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_pp_config(cfg: dict | None) -> None:
+    path = Path(settings.propresenter_config_path)
+    if cfg is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg, indent=2))
 
 
 @asynccontextmanager
@@ -459,10 +471,12 @@ async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
     if hub.detector is None:
         hub.detector = build_detector()
-    if settings.propresenter_enabled:
+    saved = load_pp_config()
+    if saved or settings.propresenter_enabled:
         from .propresenter import ProPresenter
 
-        hub.propresenter = ProPresenter.from_settings(settings)
+        hub.propresenter = (_pp_client(saved["host"], saved["port"]) if saved
+                            else ProPresenter.from_settings(settings))
         st = await hub.propresenter.status()
         hub.status["propresenter"] = {"enabled": True, **st}
     yield
@@ -607,6 +621,156 @@ def api_inject(body: InjectBody):
     return {"new_suggestions": list(hub.suggestions)[: len(hub.suggestions) - before]}
 
 
+# --------------------------------------------------------- ProPresenter setup
+# Menu > Connect ProPresenter: find it, pick the verse look (a ProPresenter theme), create
+# the Scripture message, send a test verse. Saved to data/propresenter.json.
+
+PP_NOT_FOUND = ("Can't reach ProPresenter. In ProPresenter open Settings > Network, tick "
+                "Enable Network, and check the port (it needs ProPresenter 7.9 or newer).")
+PP_NO_MESSAGES = ("The current Look hides Messages, so verses won't show. In ProPresenter "
+                  "open Screens > Edit Looks and switch Messages on for the audience screen.")
+pp_transport = None  # tests swap in an httpx.MockTransport
+
+
+class PPConnectBody(BaseModel):
+    host: str = "127.0.0.1"
+    port: int | None = None  # None: try the common ports
+
+
+class PPThemeBody(BaseModel):
+    uuid: str
+    name: str
+    index: int = 0
+
+
+def _pp_client(host: str, port: int):
+    from .propresenter import ProPresenter
+
+    return ProPresenter(host, port, "message", text_token=settings.propresenter_text_token,
+                        reference_token=settings.propresenter_reference_token,
+                        transport=pp_transport)
+
+
+async def _pp_publish(st: dict) -> None:
+    hub.status["propresenter"] = st
+    await hub.to_operators({"type": "status", "status": hub.status})
+
+
+@app.get("/api/propresenter")
+async def api_pp_get():
+    cfg = load_pp_config() or {}
+    return {**hub.status["propresenter"], "host": cfg.get("host", "127.0.0.1"),
+            "port": cfg.get("port"), "theme": cfg.get("theme")}
+
+
+@app.post("/api/propresenter/connect")
+async def api_pp_connect(body: PPConnectBody):
+    from .propresenter import find_port
+
+    host = body.host.strip() or "127.0.0.1"
+    port = body.port or await find_port(host, transport=pp_transport)
+    if not port:
+        return {"connected": False, "error": PP_NOT_FOUND}
+    pp = _pp_client(host, port)
+    st = await pp.status()
+    if not st["connected"]:
+        await pp.aclose()
+        return {"connected": False, "port": port, "error": PP_NOT_FOUND}
+    try:
+        themes = await pp.themes()
+    except Exception:  # noqa: BLE001 - connection works; themes are a nice-to-have
+        themes = []
+    if hub.propresenter:
+        await hub.propresenter.aclose()
+    hub.propresenter = pp
+    cfg = load_pp_config() or {}
+    save_pp_config({**cfg, "host": host, "port": port})
+    await _pp_publish({"enabled": True, **st})
+    return {"connected": True, "host": host, "port": port, "version": st.get("api_version"),
+            "name": st.get("name"), "themes": themes, "theme": cfg.get("theme")}
+
+
+@app.post("/api/propresenter/setup")
+async def api_pp_setup(theme: PPThemeBody):
+    """Create (or re-theme) the Scripture message, and check the Look shows Messages."""
+    if not hub.propresenter:
+        return {"ok": False, "error": "Connect to ProPresenter first."}
+    try:
+        result = await hub.propresenter.ensure_message(theme.model_dump())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"ProPresenter didn't accept the Scripture message ({e})."}
+    cfg = load_pp_config() or {}
+    save_pp_config({**cfg, "theme": theme.model_dump()})
+    warnings = [PP_NO_MESSAGES] if await hub.propresenter.messages_visible() is False else []
+    return {"ok": True, "result": result, "warnings": warnings}
+
+
+@app.post("/api/propresenter/test")
+async def api_pp_test():
+    """Put John 3:16 up through the Scripture message, then take it down after 8 s."""
+    if not hub.propresenter:
+        return {"ok": False, "error": "Connect to ProPresenter first."}
+    text = "For God so loved the world, that he gave his only begotten Son."
+    if hub.detector is not None:
+        v = hub.detector.bible.get(43, 3, 16)
+        text = v.text if v else text
+    try:
+        await hub.propresenter.show("John 3:16", text)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"ProPresenter didn't show the test verse ({e}). "
+                                       "Run the setup step first."}
+
+    async def _later():
+        await asyncio.sleep(8)
+        try:
+            await hub.propresenter.clear()
+        except Exception:  # noqa: BLE001
+            pass
+
+    asyncio.create_task(_later())
+    warnings = [PP_NO_MESSAGES] if await hub.propresenter.messages_visible() is False else []
+    return {"ok": True, "warnings": warnings}
+
+
+@app.post("/api/propresenter/disconnect")
+async def api_pp_disconnect():
+    if hub.propresenter:
+        await hub.propresenter.aclose()
+    hub.propresenter = None
+    save_pp_config(None)
+    await _pp_publish({"enabled": False, "connected": False})
+    return {"ok": True}
+
+
+def busy_reason() -> str | None:
+    """Why quitting now would lose work, or None if it's safe."""
+    if hub.listening:
+        return "Press Stop first: it's still listening and recording."
+    if hub.post["state"] == "running" or hub._post_queue:
+        return ("The final transcript is still being made. Wait until it says done, "
+                "then quit, or it will be lost.")
+    return None
+
+
+quit_server = None  # tests swap this; default sends the server a Ctrl-C
+
+
+@app.post("/api/quit")
+async def api_quit():
+    """Menu > Quit Scripture: stop the background server (the Scripture app starts it again)."""
+    reason = busy_reason()
+    if reason:
+        return {"ok": False, "error": reason}
+
+    def _stop():
+        import signal
+
+        os.kill(os.getpid(), signal.SIGINT)  # uvicorn shuts down cleanly
+
+    asyncio.get_running_loop().call_later(0.3, quit_server or _stop)
+    return {"ok": True}
+
+
 async def _operator_command(msg: dict, ws: WebSocket) -> None:
     t = msg.get("type")
     if t == "start":
@@ -644,7 +808,7 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
             hub.sections_changed()
         return
     elif t == "reset":  # new service: clears everything and restarts the log clock
-        hub.new_service()
+        await asyncio.to_thread(hub.new_service)
     await hub.to_operators(hub.state())
 
 

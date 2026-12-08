@@ -56,7 +56,6 @@ class Settings(BaseSettings):
     )
 
     # --- detection ---
-    transcript_context_seconds: float = 30.0
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     semantic_enabled: bool = True
     semantic_top_k: int = 5
@@ -76,6 +75,8 @@ class Settings(BaseSettings):
     propresenter_message_id: str = "Scripture"  # message name, UUID or index
     propresenter_text_token: str = "Text"
     propresenter_reference_token: str = "Reference"
+    # Saved by Menu > Connect ProPresenter (host, port, theme); overrides the values above.
+    propresenter_config_path: Path = DATA / "propresenter.json"
 
 
 settings = Settings()

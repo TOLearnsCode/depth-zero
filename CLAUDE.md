@@ -96,7 +96,9 @@ app/
   quotes.py        rapidfuzz exact/near-exact quote matching
   semantic.py      bge-small embeddings + FAISS paraphrase search
   detector.py      combines the three signals into ranked candidates with confidence
-  propresenter.py  ProPresenter 7 API client
+  propresenter.py  ProPresenter 7 API client: finds it, lists themes, creates the "Scripture"
+                   message, shows/clears verses. Set up from Menu > Connect ProPresenter;
+                   saved to data/propresenter.json (tests patch the path).
   recorder.py      WAV recorder for the desk feed (header patched as it goes; crash-safe)
   service_log.py   timestamped log of every scripture mentioned / sent live, plus the
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
@@ -114,7 +116,10 @@ app/
 scripts/
   build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
   build_index.py     embed every verse and write the FAISS index
-  install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine)
+  install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine);
+                     "Install Scripture.command" double-clicks it
+  make_app.sh        builds Scripture.app (starts the server if needed, opens the panel
+                     in its own window; NSMicrophoneUsageDescription so the mic works)
   transcribe_file.py post-service transcript of a recording (txt/srt/vtt/scriptures);
                      --live-sim reproduces the live windows for evaluate.py
   evaluate.py        score detector against labelled transcripts, sweep thresholds
@@ -158,7 +163,8 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
 
 ## Run (on the Mac)
 
-`bash scripts/install_mac.sh` picks the parts for the chip and macOS version
+`curl -fsSL https://raw.githubusercontent.com/tolearnscode/depth-zero/main/install.sh | bash`
+(downloads to ~/Scripture, gets Python via uv) or `bash scripts/install_mac.sh` picks the parts for the chip and macOS version
 (requirements-mac.txt / requirements-intel.txt / requirements-intel-old.txt for
 Intel on 10.12–10.14, which has no onnxruntime). By hand on an M-chip Mac:
 

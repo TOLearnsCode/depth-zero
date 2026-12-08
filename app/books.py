@@ -125,7 +125,6 @@ _TENS = {
     "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
     "seventy": 70, "eighty": 80, "ninety": 90,
 }
-NUMBER_WORDS = set(_UNITS) | set(_TENS) | {"hundred", "and"}
 
 
 def words_to_int(words: list[str]) -> int | None:
