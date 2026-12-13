@@ -66,7 +66,10 @@ Mac with real audio. Step 7 needs real recordings.
   Mac runs ProPresenter 6, which has no official network API (the app's output needs
   7.9+): options are upgrading it, using ProPresenter 6's own Bible feature, /display, or
   the unofficial ProPresenter 6 remote protocol (stage display / existing slides only).
-  Waiting on which Mac it is and what its screen shows; don't build the 6 link until asked.
+  It is a different Mac from the recording one (the recording Mac has the desk feed, so
+  the app runs there). Plan: start with ProPresenter 6's own Bible feature (operator types
+  the suggested verse), upgrade that Mac to 7.9+ later for one-click Send live. Don't
+  build the 6 link until asked.
 - **Testimonies:** the tech lead wants testimonies documented as well as the Word, from a
   mic or the mixer. The operator marks sections with buttons. Testimony and announcement
   times are announced out loud, so spoken cues switch to them; the Word never is, so
