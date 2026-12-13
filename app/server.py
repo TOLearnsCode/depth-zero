@@ -7,6 +7,7 @@ thread and talks to the operator panel and display over WebSockets.
 from __future__ import annotations
 
 import asyncio
+import atexit
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ from .detector import Detector, Suggestion
 from .document import build_parts, to_document_text, to_docx
 from .package import Sources, safe, save_folder, zip_folder
 from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service
+from .incremental import BackgroundProcess, LiveGovernor
 from .recorder import WavRecorder
 from .sections import KINDS, Section
 from .service_log import ServiceLog, fmt_elapsed
@@ -69,6 +71,9 @@ class Hub:
         self._post_lock = threading.Lock()
         self._post_queue: list[tuple[Path, Path, str | None]] = []
         self._post_thread: threading.Thread | None = None
+        # background transcript during the service (app/incremental.py); live always wins
+        self.bg: BackgroundProcess | None = None
+        self.governor = LiveGovernor(settings.hop_seconds)
 
     # ---------------------------------------------------------------- sending
 
@@ -210,9 +215,13 @@ class Hub:
                 if self._audio and time.time() - last_level > 0.5:
                     last_level = time.time()
                     self.from_thread(self.to_operators({"type": "level", "rms": self._audio.level}))
+                skipped = self._audio.skipped if self._audio else 0.0
                 if not settings.fake_transcriber and rms(window) < settings.silence_rms:
+                    self.govern(0.0, skipped)
                     continue
+                began = time.monotonic()
                 new = stepper.step(window, " ".join(list(self.transcript)[-30:]))
+                self.govern(time.monotonic() - began, skipped)
                 self.handle_text(" ".join(new))
         except Exception as e:  # noqa: BLE001
             log.exception("pipeline stopped")
@@ -228,6 +237,30 @@ class Hub:
             yield np.zeros(10, dtype=np.float32)
 
     # -------------------------------------------------------------- recording
+
+    def govern(self, step_seconds: float, skipped: float) -> None:
+        """Pause the background transcript while live is behind; resume once it keeps up."""
+        if self.bg:
+            self.bg.set_paused(self.governor.observe(step_seconds, skipped))
+
+    def start_background(self, wav: Path) -> None:
+        """Low-priority worker that transcribes the recording as it grows (Intel only: Apple
+        Silicon is fast enough to do the whole file after Stop)."""
+        from . import transcribe as t
+        if self.bg and self.bg.alive:
+            return
+        if not settings.background_transcribe or settings.fake_transcriber or t.engine() != "faster":
+            return
+        try:
+            self.bg = BackgroundProcess.spawn(wav)
+            atexit.register(self.stop_background)  # never leave a paused worker behind
+        except OSError:
+            log.exception("could not start the background transcript")
+
+    def stop_background(self) -> None:
+        bg, self.bg = self.bg, None
+        if bg:
+            bg.stop()
 
     def _record(self, block) -> None:  # audio thread
         r = self.recorder
@@ -247,8 +280,10 @@ class Hub:
         padded = self.recorder.pad_to(self.log.elapsed())
         if padded > 1:
             log.info("recording: %.0f s of silence for the gap since the clock started", padded)
+        self.start_background(path)
 
     def close_recorder(self, transcribe: bool) -> None:
+        self.stop_background()  # before the tail pass, which takes over from its saved progress
         r, self.recorder = self.recorder, None
         if not r:
             return

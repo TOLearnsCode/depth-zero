@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     silence_rms: float = 0.004  # windows quieter than this are skipped
     record_audio: bool = True  # save the feed to data/logs/<start>.wav
     post_transcribe: bool = True  # after Stop, whole-recording transcript into <start>.final.*
+    # Intel (faster-whisper): transcribe the recording in ~5 minute chunks DURING the service,
+    # at low priority and only while live keeps up, so after Stop just the tail is left.
+    background_transcribe: bool = True
+    background_chunk_seconds: float = 300.0
+    background_search_seconds: float = 30.0  # look this far either side of a cut for a pause
 
     # --- speech to text ---
     # "mlx" (Apple Silicon, fastest), "faster" (faster-whisper: Intel Macs, Windows,

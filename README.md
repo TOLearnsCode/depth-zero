@@ -151,6 +151,13 @@ The recording always lines up with the service clock. If you stop and start agai
 mid-service, the gap is filled with silence, so the timestamps still match. Stopping
 again later re-runs the transcription on the longer recording.
 
+On an Intel Mac the app does most of this work *during* the service: a low-priority
+background process transcribes the recording in about 5-minute pieces (cut at a quiet
+moment), with the same accurate model, and pauses whenever the live transcript falls
+behind. After **Stop** only the last few minutes are left, so the final transcript is
+ready a few minutes later instead of hours. If anything goes wrong it simply transcribes
+the whole recording as before. Switch it off with `SCRIPTURE_BACKGROUND_TRANSCRIBE=false`.
+
 To turn these off, set `SCRIPTURE_RECORD_AUDIO=false` or `SCRIPTURE_POST_TRANSCRIBE=false`.
 To transcribe any other recording, run:
 

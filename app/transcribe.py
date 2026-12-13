@@ -55,10 +55,12 @@ def final_model() -> str:
     return settings.final_model or DEFAULT_MODELS[engine()][1]
 
 
-def cpu_threads() -> int:
-    """Threads for faster-whisper: half the cores by default, so OBS keeps the rest."""
+def cpu_threads(live: bool = True) -> int:
+    """Threads for faster-whisper: half the cores while the service is live (OBS and the
+    live transcript keep the rest), all of them once it is over."""
     from .config import settings
-    return settings.cpu_threads or max(1, (os.cpu_count() or 2) // 2)
+    cores = os.cpu_count() or 2
+    return settings.cpu_threads or (max(1, cores // 2) if live else cores)
 
 
 def describe() -> str:

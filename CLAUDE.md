@@ -118,6 +118,9 @@ app/
                    2026/": document, Testimonies/, The Word/, Full transcript/, Scriptures/);
                    /api/download.zip and ~/Documents/Service Transcriptions/
   transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
+  incremental.py   Intel: low-priority worker process transcribes the growing WAV in ~5 min chunks
+                   (cut at quiet points, same model/beam 5) into <start>.partial.json(l); paused
+                   (SIGSTOP) while live lags; Stop then only does the tail (falls back to whole file)
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
                    (`post_service()` runs automatically after Stop)
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
@@ -158,6 +161,8 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    transcribed in the background (better punctuation and accuracy than live windows):
    `/api/final/txt|plain.txt|srt|vtt|scriptures.txt|scriptures.csv`, `/api/recording.wav`.
    `scripts/transcribe_file.py` does the same for any other recording.
+   On Intel, `app/incremental.py` already transcribed most of it during the service
+   (`SCRIPTURE_BACKGROUND_TRANSCRIBE`, on by default), so the final transcript is ready minutes after Stop.
 
 ## Conventions
 
