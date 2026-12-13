@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
-from .access import is_local
+from .access import is_local, origin_ok
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
@@ -515,9 +515,16 @@ def _local(conn: HTTPConnection) -> bool:
                     server[0] if server else None, conn.headers.get("host"))
 
 
+def _same_origin(conn: HTTPConnection) -> bool:
+    """Not sent by some other website's page (not swapped out by tests, unlike _local)."""
+    return origin_ok(conn.headers.get("origin"), conn.headers.get("host"))
+
+
 @app.middleware("http")
 async def only_this_mac(request: Request, call_next):
     path = request.url.path
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+        return JSONResponse({"error": "Request from another website refused."}, status_code=403)
     if path in OPEN_PATHS or path.startswith("/static/") or _local(request):
         return await call_next(request)
     if path == "/":
@@ -899,7 +906,7 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
 
 @app.websocket("/ws/operator")
 async def ws_operator(ws: WebSocket):
-    if not _local(ws):
+    if not (_local(ws) and _same_origin(ws)):
         await ws.close(code=4403)
         return
     await ws.accept()
