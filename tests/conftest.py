@@ -17,6 +17,9 @@ def _export_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "export_dir", tmp_path / "exports")
     # ...nor save a ProPresenter connection into the real data/ folder.
     monkeypatch.setattr(settings, "propresenter_config_path", tmp_path / "propresenter.json")
+    # The TestClient counts as this Mac (tests of other devices override it).
+    from app import server
+    monkeypatch.setattr(server, "_local", lambda conn: True)
 
 
 @pytest.fixture(scope="session")

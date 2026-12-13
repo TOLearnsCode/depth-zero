@@ -56,6 +56,8 @@ def _flatten_themes(groups) -> list[dict]:
 
 
 class ProPresenter:
+    version = 7
+
     def __init__(self, host: str, port: int, mode: str = "message", message_id: str = "Scripture",
                  text_token: str = "Text", reference_token: str = "Reference", timeout: float = 2.0,
                  transport=None):

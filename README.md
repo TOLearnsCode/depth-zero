@@ -7,7 +7,7 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 
 - **Speech to text:** Whisper large-v3-turbo (MLX on Apple Silicon; faster-whisper on Intel)
 - **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings + FAISS), merged into one confidence score
-- **Output:** operator panel, full-screen browser display, ProPresenter 7 network API
+- **Output:** operator panel, full-screen browser display, ProPresenter network API (versions 6 and 7)
 
 **Operator panel** (`http://localhost:8000/`): live transcript, suggested verses with
 **Send live**, preview, what's on screen, service log with timestamps.
@@ -35,8 +35,7 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 Before the service:
 
 1. Turn on the Mac with the desk feed plugged in and double-click **Scripture** (in the
-   Dock or Applications). The panel opens in its own window. From a phone or laptop on
-   the same Wi-Fi, open `http://<mac-name>.local:8000/`.
+   Dock or Applications). The panel opens in its own window.
 2. Check the **ProPresenter** pill at the top is green. If not, click it (see
    [ProPresenter](#propresenter)).
 3. Check the date at the top is today's. If the last service is still showing, use
@@ -62,6 +61,9 @@ After the service:
    also kept in `~/Documents/Service Transcriptions/`.
 3. **Menu → Quit Scripture** when you're finished (it waits until the transcript is done).
 4. Next week, use **Menu → New service** before starting.
+
+The control panel only works on the Mac running Scripture. Other devices on the Wi-Fi
+can open `/display` to show the verses, but can't control anything.
 
 To practise without a service, type sentences into **Rehearse** at the bottom of the panel.
 
@@ -301,6 +303,23 @@ Verses go to the screens through a ProPresenter **Message** called `Scripture`
    2. **Choose how verses look**: pick the theme your Bible slides use. The app creates (or
       updates) the `Scripture` message with the tokens `{Text}` and `{Reference}`.
    3. **Send test verse**: John 3:16 shows for 8 seconds.
+
+**If the screens run ProPresenter 6** (the church's Mac mini does), the app can't make the
+message for you, so do this once, on the ProPresenter 6 Mac:
+
+1. Open **Preferences → Network**. Tick **Enable Network** and the **Remote** (control) box,
+   set a **control password**, and write down the **port** it shows.
+2. Make a **Message** named `Scripture`. Put `${Verse}` and `${Reference}` in its text and
+   style it like your Bible slides. (Make sure the Messages layer shows on the audience screen.)
+3. In Scripture, open **Menu → Connect ProPresenter**, choose **Another Mac**, type that
+   Mac's IP address (on the Ethernet cable link; ProPresenter shows it in Preferences →
+   Network), the **port** and the **password**, and press **Connect**. The app finds out by
+   itself that it's ProPresenter 6, then press **Send test verse**.
+
+If it says *wrong password*, re-type the control password. If it says it can't find the
+Scripture message, check the name and that it has `${Verse}`. If it can't reach the Mac,
+check the cable and that Enable Network is ticked. The password is kept only on this Mac, in
+`data/propresenter.json` (readable by you only), and is never shown again.
 
 It's saved in `data/propresenter.json` and reconnects on the next start. If the test verse
 doesn't show, the audience Look probably hides Messages (**Screens → Edit Looks**); the dialog

@@ -247,7 +247,19 @@
       <input id="pp-port" inputmode="numeric" placeholder="Find automatically" autocomplete="off">
       <button id="pp-connect" class="btn ghost">Connect</button>
     </div>
+    <div class="pp-row">
+      <label for="pp-password" class="pp-label">Password</label>
+      <input id="pp-password" type="password" placeholder="ProPresenter 6 only" autocomplete="off">
+    </div>
     <p id="pp-connect-msg" class="pp-msg" role="status"></p>
+    <details id="pp6-help" class="pp-help">
+      <summary>Using ProPresenter 6? Do this once in ProPresenter 6:</summary>
+      <ol>
+        <li>In <b>Preferences → Network</b>, tick <b>Enable Network</b> and <b>Remote</b> (control), set a <b>control password</b>, and note the <b>port</b>.</li>
+        <li>Make a <b>Message</b> named <b>Scripture</b> with <code>${Verse}</code> and <code>${Reference}</code> in it, styled like your Bible slides.</li>
+        <li>Type that port and password above, then press Connect.</li>
+      </ol>
+    </details>
   </section>
 
   <section class="pp-step" id="pp-step2" hidden>

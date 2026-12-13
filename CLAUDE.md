@@ -21,7 +21,7 @@ per machine.
 | Reference spotting | Regex + book-name/alias list ("turn to John 3", "first Corinthians thirteen four") |
 | Server | FastAPI with WebSockets |
 | Operator panel and display | Plain HTML + JS in `app/static/` (no build step) |
-| ProPresenter output | ProPresenter 7 network API (added after the display works) |
+| ProPresenter output | ProPresenter 7 HTTP API (7.9+) or ProPresenter 6 Remote WebSocket |
 
 ## Build order
 
@@ -30,7 +30,7 @@ per machine.
 3. [x] Verse database and exact reference spotting (`scripts/build_bible_db.py`, `app/bible.py`, `app/references.py`).
 4. [x] Paraphrase matching with a confidence score (`app/quotes.py`, `app/semantic.py`, `app/detector.py`).
 5. [x] Operator panel with a "send live" button, plus the full-screen display (`app/server.py`, `app/static/`).
-6. [x] ProPresenter output (`app/propresenter.py`).
+6. [x] ProPresenter output (`app/propresenter.py` for 7, `app/propresenter6.py` for 6).
 7. [ ] Test on real service recordings and tune the threshold (`scripts/evaluate.py`).
 
 Steps 2–6 are scaffolded and unit-tested on Linux; they still need a run on the
@@ -59,7 +59,8 @@ Mac with real audio. Step 7 needs real recordings.
 - **Screens:** the church already runs ProPresenter for the screens, so ProPresenter is
   the main output and the app's `/display` page is a preview/backup. First Mac test
   uses `/display` only; switch ProPresenter on (`SCRIPTURE_PROPRESENTER_ENABLED`) once
-  detection and Send live work. Version not confirmed yet (the API needs 7.9+).
+  detection and Send live work. The screens Mac runs **ProPresenter 6**; Scripture runs on the recording iMac, linked to it by
+  an Ethernet cable. PP6 verses go through a Message the church makes by hand once.
   Scripture is shown full screen. Several Macs each drive a different screen; each can
   open `/display` (all update together). Whether those Macs' screens are driven by
   ProPresenter (so the app should send to several ProPresenter hosts) is still open.
@@ -77,7 +78,10 @@ Mac with real audio. Step 7 needs real recordings.
   church's older Intel Macs, possibly next to OBS (replacing Wirecast) on the Mac that
   records. Intel: light model live, the same large-v3-turbo after the service (accuracy
   first, speed second), half the CPU cores, live skips ahead instead of lagging,
-  no paraphrase matching (no PyTorch for Intel Macs). Their exact specs are still unknown.
+  no paraphrase matching (no PyTorch for Intel Macs). Screens Mac: Mac mini Late 2014,
+  i7 dual-core, 8 GB, macOS 10.13 (ProPresenter 6 only; too weak to run Scripture live).
+  Recording Mac: iMac Late 2013, i5 quad-core, 32 GB, macOS 10.15 (has the sound; runs
+  Scripture). OBS with the hardware encoder (Apple VT H264) instead of Wirecast if video.
   A church Apple Silicon Mac may come later, budget permitting.
 - **Music:** worship songs are on the same desk feed, but handling them is deferred.
   The owner wants the main features (listen, detect, send live, transcript) working
@@ -88,6 +92,7 @@ Mac with real audio. Step 7 needs real recordings.
 ```
 app/
   config.py        settings (env vars prefixed SCRIPTURE_)
+  access.py        only the Mac running the app may operate it; other devices get /display
   audio.py         sounddevice capture -> fixed-length overlapping windows
   transcribe.py    engine choice (MLX / faster-whisper), live transcribers, FakeTranscriber
   bible.py         SQLite verse store
@@ -96,9 +101,13 @@ app/
   quotes.py        rapidfuzz exact/near-exact quote matching
   semantic.py      bge-small embeddings + FAISS paraphrase search
   detector.py      combines the three signals into ranked candidates with confidence
+  propresenter6.py ProPresenter 6 Remote client (unofficial ws://host:port/remote protocol): finds
+                   the "Scripture" message by title, maps ${Verse}/${Reference}, shows/hides it;
+                   same interface as propresenter.py. Connect tries PP7 first, then PP6.
   propresenter.py  ProPresenter 7 API client: finds it, lists themes, creates the "Scripture"
                    message, shows/clears verses. Set up from Menu > Connect ProPresenter;
-                   saved to data/propresenter.json (tests patch the path).
+                   saved to data/propresenter.json (version 6|7, mode 0600, PP6 password never sent to the
+                   browser; files without a version are PP7; tests patch the path).
   recorder.py      WAV recorder for the desk feed (header patched as it goes; crash-safe)
   service_log.py   timestamped log of every scripture mentioned / sent live, plus the
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)

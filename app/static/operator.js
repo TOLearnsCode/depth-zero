@@ -291,6 +291,10 @@ function ppThemes(themes, current) {
   $("pp-step2").hidden = false;
   if (!themes.length) ppMsg("pp-setup-msg", "ProPresenter didn't list any themes. Make one in the Theme Editor first.", "bad");
 }
+function ppVersion(v) {  // ProPresenter 6 has no theme picker and needs the once-only message
+  $("pp6-help").open = v === 6;
+  if (v === 6) $("pp-step2").hidden = true;
+}
 async function ppOpen() {
   document.getElementById("export-menu").open = false;
   const cfg = await api("/api/propresenter").catch(() => ({}));
@@ -298,8 +302,12 @@ async function ppOpen() {
   document.querySelector(`input[name=pp-where][value=${here ? "here" : "other"}]`).checked = true;
   $("pp-host").hidden = here; $("pp-host").value = here ? "" : cfg.host;
   $("pp-port").value = cfg.port || "";
+  $("pp-password").value = "";  // never sent back to the browser
+  $("pp-password").placeholder = cfg.password_set ? "Saved (leave empty to keep it)" : "ProPresenter 6 only";
+  ppVersion(cfg.version);
   ["pp-connect-msg", "pp-setup-msg", "pp-test-msg"].forEach((id) => ppMsg(id, ""));
   $("pp-step2").hidden = $("pp-step3").hidden = !cfg.connected;
+  ppVersion(cfg.version);
   ppDlg.showModal();
   if (cfg.connected) ppConnect();
 }
@@ -309,9 +317,19 @@ async function ppConnect() {
   if (other && !host) { ppMsg("pp-connect-msg", "Type the other Mac's IP address (ProPresenter shows it in Settings → Network).", "bad"); return; }
   const port = parseInt($("pp-port").value, 10) || null;
   ppMsg("pp-connect-msg", "Looking for ProPresenter…");
-  const r = await api("/api/propresenter/connect", { host, port }).catch(() => ({ error: "The app didn't answer." }));
-  if (!r.connected) { ppMsg("pp-connect-msg", r.error, "bad"); $("pp-step2").hidden = $("pp-step3").hidden = true; return; }
+  const r = await api("/api/propresenter/connect", { host, port, password: $("pp-password").value }).catch(() => ({ error: "The app didn't answer." }));
+  if (!r.connected) {
+    ppMsg("pp-connect-msg", r.error, "bad"); $("pp-step2").hidden = $("pp-step3").hidden = true;
+    if ($("pp-password").value) $("pp6-help").open = true;  // they're on ProPresenter 6: show the steps
+    return;
+  }
   $("pp-port").value = r.port;
+  ppVersion(r.version);
+  if (r.version === 6) {
+    ppMsg("pp-connect-msg", `Connected to ProPresenter 6 on port ${r.port}. Found the “${r.message.title}” message.`, "ok");
+    $("pp-step3").hidden = false;
+    return;
+  }
   ppMsg("pp-connect-msg", `Connected to ${r.name || "ProPresenter"} on port ${r.port}.`, "ok");
   ppThemes(r.themes || [], r.theme);
   $("pp-step3").hidden = !r.theme;

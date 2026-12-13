@@ -18,12 +18,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.requests import HTTPConnection
 
+from .access import is_local
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
@@ -449,12 +451,16 @@ def build_detector() -> Detector:
 
 
 def load_pp_config() -> dict | None:
-    """Host/port/theme saved by Menu > Connect ProPresenter, or None."""
+    """Version/host/port/theme(/password for 6) saved by Menu > Connect ProPresenter, or
+    None. Files from before ProPresenter 6 support have no version: they are 7."""
     try:
         cfg = json.loads(Path(settings.propresenter_config_path).read_text())
-        return cfg if cfg.get("host") and cfg.get("port") else None
     except (OSError, ValueError):
         return None
+    if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
+        return None
+    cfg["version"] = 6 if cfg.get("version") == 6 else 7
+    return cfg
 
 
 def save_pp_config(cfg: dict | None) -> None:
@@ -463,7 +469,12 @@ def save_pp_config(cfg: dict | None) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cfg, indent=2))
+    # It may hold the ProPresenter 6 password: owner-only, never readable by other users.
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(cfg, indent=2))
+    os.replace(tmp, path)
 
 
 @asynccontextmanager
@@ -475,7 +486,8 @@ async def lifespan(app: FastAPI):
     if saved or settings.propresenter_enabled:
         from .propresenter import ProPresenter
 
-        hub.propresenter = (_pp_client(saved["host"], saved["port"]) if saved
+        hub.propresenter = (_pp_client(saved["host"], saved["port"], saved["version"],
+                                       saved.get("password", "")) if saved
                             else ProPresenter.from_settings(settings))
         st = await hub.propresenter.status()
         hub.status["propresenter"] = {"enabled": True, **st}
@@ -487,6 +499,30 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Live Scripture", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+# ------------------------------------------------------------------ access
+# Only this Mac can operate the app; other devices may only watch /display.
+
+OPEN_PATHS = {"/display", "/favicon.ico"}
+ONLY_THIS_MAC = ("Scripture's control panel only works on the Mac running it. "
+                 "This device can open /display to show the verses.")
+
+
+def _local(conn: HTTPConnection) -> bool:
+    """Request comes from this Mac itself (tests swap this out)."""
+    server = conn.scope.get("server")
+    return is_local(conn.client.host if conn.client else None,
+                    server[0] if server else None, conn.headers.get("host"))
+
+
+@app.middleware("http")
+async def only_this_mac(request: Request, call_next):
+    path = request.url.path
+    if path in OPEN_PATHS or path.startswith("/static/") or _local(request):
+        return await call_next(request)
+    if path == "/":
+        return PlainTextResponse(ONLY_THIS_MAC, status_code=403)
+    return JSONResponse({"error": ONLY_THIS_MAC}, status_code=403)
 
 
 @app.get("/")
@@ -625,16 +661,18 @@ def api_inject(body: InjectBody):
 # Menu > Connect ProPresenter: find it, pick the verse look (a ProPresenter theme), create
 # the Scripture message, send a test verse. Saved to data/propresenter.json.
 
-PP_NOT_FOUND = ("Can't reach ProPresenter. In ProPresenter open Settings > Network, tick "
-                "Enable Network, and check the port (it needs ProPresenter 7.9 or newer).")
+PP_NOT_FOUND = ("Can't reach ProPresenter. In ProPresenter open Settings > Network (ProPresenter 6: "
+                "Preferences > Network), tick Enable Network, and check the port.")
 PP_NO_MESSAGES = ("The current Look hides Messages, so verses won't show. In ProPresenter "
                   "open Screens > Edit Looks and switch Messages on for the audience screen.")
-pp_transport = None  # tests swap in an httpx.MockTransport
+pp_transport = None  # tests swap in an httpx.MockTransport (ProPresenter 7)
+pp6_options: dict = {}  # tests shorten the ProPresenter 6 timeouts
 
 
 class PPConnectBody(BaseModel):
     host: str = "127.0.0.1"
     port: int | None = None  # None: try the common ports
+    password: str = ""       # ProPresenter 6 control password
 
 
 class PPThemeBody(BaseModel):
@@ -643,7 +681,11 @@ class PPThemeBody(BaseModel):
     index: int = 0
 
 
-def _pp_client(host: str, port: int):
+def _pp_client(host: str, port: int, version: int = 7, password: str = ""):
+    if version == 6:
+        from .propresenter6 import ProPresenter6
+
+        return ProPresenter6(host, port, password, **pp6_options)
     from .propresenter import ProPresenter
 
     return ProPresenter(host, port, "message", text_token=settings.propresenter_text_token,
@@ -656,11 +698,29 @@ async def _pp_publish(st: dict) -> None:
     await hub.to_operators({"type": "status", "status": hub.status})
 
 
+async def _pp_find_6(host: str, port: int | None, password: str):
+    """Try ProPresenter 6 (port given, or the common ones). Returns (client, status, error)."""
+    from .propresenter import COMMON_PORTS
+
+    for p in ([port] if port else COMMON_PORTS):
+        pp = _pp_client(host, p, 6, password)
+        if not port:
+            pp.open_timeout = min(pp.open_timeout, 0.8)  # scanning: don't linger on closed ports
+        st = await pp.status()
+        if st["connected"]:
+            return pp, st, None
+        await pp.aclose()
+        if st.get("found"):
+            return None, None, st["error"]  # ProPresenter 6 answered but said no: say why
+    return None, None, None
+
+
 @app.get("/api/propresenter")
 async def api_pp_get():
     cfg = load_pp_config() or {}
     return {**hub.status["propresenter"], "host": cfg.get("host", "127.0.0.1"),
-            "port": cfg.get("port"), "theme": cfg.get("theme")}
+            "port": cfg.get("port"), "theme": cfg.get("theme"), "version": cfg.get("version"),
+            "password_set": bool(cfg.get("password"))}  # never the password itself
 
 
 @app.post("/api/propresenter/connect")
@@ -668,26 +728,46 @@ async def api_pp_connect(body: PPConnectBody):
     from .propresenter import find_port
 
     host = body.host.strip() or "127.0.0.1"
+    cfg = load_pp_config() or {}
+    # ProPresenter 7 first: it answers GET /version.
     port = body.port or await find_port(host, transport=pp_transport)
-    if not port:
-        return {"connected": False, "error": PP_NOT_FOUND}
-    pp = _pp_client(host, port)
-    st = await pp.status()
-    if not st["connected"]:
-        await pp.aclose()
-        return {"connected": False, "port": port, "error": PP_NOT_FOUND}
-    try:
-        themes = await pp.themes()
-    except Exception:  # noqa: BLE001 - connection works; themes are a nice-to-have
-        themes = []
+    pp, st = None, None
+    if port:
+        pp = _pp_client(host, port)
+        st = await pp.status()
+        if not st["connected"]:
+            await pp.aclose()
+            pp = None
+    if pp is None:
+        password = body.password or (cfg.get("password", "") if cfg.get("version") == 6
+                                     and cfg.get("host") == host else "")
+        pp, st, err = await _pp_find_6(host, body.port, password)
+        if pp is None:
+            return {"connected": False, "port": body.port, "error": err or PP_NOT_FOUND}
+        port = pp.port
+        try:
+            message = await pp.find_message()
+        except Exception as e:  # noqa: BLE001 - PP6Error is already human-readable
+            await pp.aclose()
+            return {"connected": False, "port": port, "error": str(e)}
+        saved = {"version": 6, "host": host, "port": port, "password": password}
+        themes, theme = [], None
+    else:
+        message = None
+        try:
+            themes = await pp.themes()
+        except Exception:  # noqa: BLE001 - connection works; themes are a nice-to-have
+            themes = []
+        theme = cfg.get("theme") if cfg.get("version") != 6 else None
+        saved = {"version": 7, "host": host, "port": port, **({"theme": theme} if theme else {})}
     if hub.propresenter:
         await hub.propresenter.aclose()
     hub.propresenter = pp
-    cfg = load_pp_config() or {}
-    save_pp_config({**cfg, "host": host, "port": port})
+    save_pp_config(saved)
     await _pp_publish({"enabled": True, **st})
-    return {"connected": True, "host": host, "port": port, "version": st.get("api_version"),
-            "name": st.get("name"), "themes": themes, "theme": cfg.get("theme")}
+    return {"connected": True, "host": host, "port": port, "version": saved["version"],
+            "api_version": st.get("api_version"), "name": st.get("name"), "themes": themes,
+            "theme": theme, "message": message}
 
 
 @app.post("/api/propresenter/setup")
@@ -695,6 +775,9 @@ async def api_pp_setup(theme: PPThemeBody):
     """Create (or re-theme) the Scripture message, and check the Look shows Messages."""
     if not hub.propresenter:
         return {"ok": False, "error": "Connect to ProPresenter first."}
+    if hub.propresenter.version == 6:
+        return {"ok": False, "error": "ProPresenter 6 uses the Scripture message you made "
+                                       "yourself; there is nothing to set up here."}
     try:
         result = await hub.propresenter.ensure_message(theme.model_dump())
     except Exception as e:  # noqa: BLE001
@@ -717,6 +800,8 @@ async def api_pp_test():
     try:
         await hub.propresenter.show("John 3:16", text)
     except Exception as e:  # noqa: BLE001
+        if hub.propresenter.version == 6:
+            return {"ok": False, "error": f"ProPresenter didn't show the test verse. {e}"}
         return {"ok": False, "error": f"ProPresenter didn't show the test verse ({e}). "
                                        "Run the setup step first."}
 
@@ -814,6 +899,9 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
 
 @app.websocket("/ws/operator")
 async def ws_operator(ws: WebSocket):
+    if not _local(ws):
+        await ws.close(code=4403)
+        return
     await ws.accept()
     hub.operators.add(ws)
     await ws.send_json(hub.state())

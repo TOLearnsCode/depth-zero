@@ -4,6 +4,7 @@ uvicorn[standard]>=0.29
 rapidfuzz>=3.6
 numpy>=1.26
 httpx>=0.27
+websockets>=12   # ProPresenter 6 remote (uvicorn[standard] brings it too)
 pydantic>=2.6
 pydantic-settings>=2.2
 pytest>=8.0
