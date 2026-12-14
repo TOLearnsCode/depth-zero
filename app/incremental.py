@@ -261,7 +261,9 @@ def run_worker(wav: Path, make_chunker=None, poll_seconds: float = 10.0) -> None
         except OSError:
             pass
     chunker = (make_chunker or offline.make_chunk_transcriber)(t.cpu_threads(live=True), False)
-    inc = IncrementalTranscriber(wav, chunker, key=offline.state_key(),
+    # progress is saved under the model that really loaded: a backup's chunks are never
+    # mixed into another model's transcript (the tail pass finds them by that key)
+    inc = IncrementalTranscriber(wav, chunker, key=offline.state_key(getattr(chunker, "model", None)),
                                  chunk_seconds=settings.background_chunk_seconds,
                                  search_seconds=settings.background_search_seconds,
                                  prompt=settings.whisper_prompt)

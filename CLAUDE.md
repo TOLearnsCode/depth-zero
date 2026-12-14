@@ -13,7 +13,7 @@ per machine.
 | Concern | Choice |
 |---|---|
 | Language | Python 3.11+ (backend) |
-| Speech to text | Apple Silicon: MLX Whisper `whisper-large-v3-turbo`. Intel: faster-whisper (int8 CPU), `small.en` live + `large-v3-turbo` after Stop (`SCRIPTURE_WHISPER_ENGINE=auto`) |
+| Speech to text | Apple Silicon: MLX Whisper `whisper-large-v3-turbo`. Intel: faster-whisper (int8 CPU), `small.en` live + `large-v3-turbo` after Stop (`SCRIPTURE_WHISPER_ENGINE=auto`). Backup models, automatic on a load/download/memory failure: after Stop `large-v3-turbo` → `distil-large-v3` → `small.en`; live `small.en` → `base.en`; MLX → faster-whisper chain if installed. The panel shows "Using backup model (x)"; the installer pre-downloads them (`scripts/download_models.py`) |
 | Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk |
 | Scripture data | Public-domain Bible (KJV by default, WEB/ASV etc. supported) in SQLite |
 | Exact quote matching | `rapidfuzz` |
@@ -76,7 +76,7 @@ Mac with real audio. Step 7 needs real recordings.
   patches `settings.export_dir`).
 - **Machines:** the M4 is the owner's personal Mac, so the app must also run on the
   church's older Intel Macs, possibly next to OBS (replacing Wirecast) on the Mac that
-  records. Intel: light model live, the same large-v3-turbo after the service (accuracy
+  records. Backup models (config.py `*_fallback_models`) keep a transcript coming if a model fails; the background worker saves progress under the model it loaded and the tail pass only continues with that same model, else redoes the whole file (never two models in one transcript); a backup run also writes `<base>.model.txt`. Intel: light model live, the same large-v3-turbo after the service (accuracy
   first, speed second), half the CPU cores, live skips ahead instead of lagging,
   no paraphrase matching (no PyTorch for Intel Macs). Screens Mac: Mac mini Late 2014,
   i7 dual-core, 8 GB, macOS 10.13 (ProPresenter 6 only; too weak to run Scripture live).

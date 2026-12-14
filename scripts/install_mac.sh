@@ -78,6 +78,12 @@ if [ "$kind" = mlx ] && [ ! -f data/verses.faiss ]; then
   .venv/bin/python scripts/build_index.py
 fi
 
+# Backup speech models, so a Sunday never needs internet to fall back. Slow on a slow
+# connection, so say so; a failed download only warns (the app downloads it when needed).
+echo "Downloading the speech models (a few GB the first time; this can take a while) ..."
+.venv/bin/python scripts/download_models.py "$kind" ||
+  echo "Some speech models could not be downloaded; Scripture will fetch them when needed."
+
 # The Scripture app icon: double-click to start (no Terminal needed after this).
 ask() {  # ask "question" -> 0 for yes; "no" when nobody is there to answer
   local a=""

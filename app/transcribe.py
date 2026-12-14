@@ -7,6 +7,8 @@ stitches them into one running transcript without repeating words.
 """
 from __future__ import annotations
 
+import importlib.util
+import logging
 import os
 import platform
 import re
@@ -18,6 +20,9 @@ import numpy as np
 _HALLUCINATIONS = re.compile(
     r"^(thank you\.?|thanks for watching!?|you|\.|bye\.?|subtitles by .*|amen\.?)$", re.I
 )
+
+
+log = logging.getLogger("scripture")
 
 
 class Transcriber(Protocol):
@@ -55,6 +60,71 @@ def final_model() -> str:
     return settings.final_model or DEFAULT_MODELS[engine()][1]
 
 
+def _has(module: str) -> bool:
+    return importlib.util.find_spec(module) is not None
+
+
+def _chain(live: bool) -> list[tuple[str, str]]:
+    """[(engine, model)] to try, best first. The configured model (or the engine's default)
+    leads, then the backups. Apple Silicon: if the MLX model fails, faster-whisper's chain
+    (when it is installed)."""
+    from .config import model_chain, settings
+    eng = engine()
+    idx = 0 if live else 1
+    custom = settings.whisper_model if live else settings.final_model
+    fallbacks = settings.live_fallback_models if live else settings.final_fallback_models
+    faster_default = DEFAULT_MODELS["faster"][idx]
+    if eng == "faster":
+        return [("faster", m) for m in model_chain(custom or faster_default,
+                                                    [faster_default, *fallbacks])]
+    out = [("mlx", custom or DEFAULT_MODELS["mlx"][idx])]
+    if _has("faster_whisper"):
+        out += [("faster", m) for m in model_chain(faster_default, fallbacks)]
+    return out
+
+
+def live_chain() -> list[tuple[str, str]]:
+    return _chain(True)
+
+
+def final_chain() -> list[tuple[str, str]]:
+    return _chain(False)
+
+
+def models_to_download(kind: str) -> list[tuple[str, str]]:
+    """What the installer fetches so that a backup never needs internet: 'intel' (and
+    'intel-old') every faster-whisper model in both chains; 'mlx' the MLX model plus
+    faster-whisper's small.en only if faster-whisper is installed."""
+    from .config import settings
+    if kind == "mlx":
+        out = [("mlx", DEFAULT_MODELS["mlx"][1])]
+        if _has("faster_whisper"):
+            out.append(("faster", DEFAULT_MODELS["faster"][0]))
+        return out
+    names = [DEFAULT_MODELS["faster"][0], *settings.live_fallback_models,
+             DEFAULT_MODELS["faster"][1], *settings.final_fallback_models]
+    return [("faster", m) for m in dict.fromkeys(names)]
+
+
+def load_first(candidates, build):
+    """Try `build(engine, model)` on each candidate until one loads. Only loading (download,
+    missing files, out of memory) falls through to the next; if none loads, the first error
+    is raised, so a missing speech engine is still an ImportError. Returns
+    (thing, engine, model, is_backup)."""
+    first: Exception | None = None
+    for i, (eng, model) in enumerate(candidates):
+        try:
+            thing = build(eng, model)
+        except Exception as e:  # noqa: BLE001
+            log.warning("speech model %s could not be loaded (%s: %s)", model, type(e).__name__, e)
+            first = first or e
+            continue
+        if i:
+            log.warning("using backup speech model %s", model)
+        return thing, eng, model, i > 0
+    raise first or RuntimeError("no speech model configured")
+
+
 def cpu_threads(live: bool = True) -> int:
     """Threads for faster-whisper: half the cores while the service is live (OBS and the
     live transcript keep the rest), all of them once it is over."""
@@ -74,9 +144,15 @@ def describe() -> str:
 def make_transcriber() -> "Transcriber":
     """The live transcriber for this machine."""
     from .config import settings
-    if engine() == "mlx":
-        return MLXWhisperTranscriber(live_model(), settings.whisper_language)
-    return FasterWhisperTranscriber(live_model(), settings.whisper_language, cpu_threads())
+
+    def build(eng: str, model: str):
+        if eng == "mlx":
+            return MLXWhisperTranscriber(model, settings.whisper_language)
+        return FasterWhisperTranscriber(model, settings.whisper_language, cpu_threads())
+
+    tr, _, model, backup = load_first(live_chain(), build)
+    tr.model_name, tr.is_backup = model, backup
+    return tr
 
 
 def _clean(texts) -> str:

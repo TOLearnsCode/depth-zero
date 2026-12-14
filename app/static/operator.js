@@ -153,6 +153,7 @@ function renderStatus(st) {
   if (!pp.enabled) { $("chip-pp").className = "chip"; $("chip-pp").textContent = "ProPresenter off"; }
   else setChip("chip-pp", pp.connected, pp.connected ? "ProPresenter" : "ProPresenter ✕");
   $("chip-pp").title = pp.error || "";
+  $("model-note").hidden = !st.model_note; $("model-note").textContent = st.model_note || "";
   $("error").hidden = !st.error; $("error").textContent = st.error || "";
 }
 
@@ -162,7 +163,7 @@ function renderPost(p) {
   c.hidden = false;
   if (p.state === "running") { c.className = "chip"; c.textContent = "Writing final transcript…";
     c.title = "Transcribing the whole recording. A few minutes per hour of audio."; }
-  else if (p.state === "done") { setChip("chip-post", true, "Final transcript ready"); c.title = ""; }
+  else if (p.state === "done") { setChip("chip-post", true, p.note ? "Final transcript ready (backup model)" : "Final transcript ready"); c.title = p.note || ""; }
   else { setChip("chip-post", false, "Final transcript failed"); c.title = p.error || ""; }
   $("final").hidden = p.state !== "done";
 }

@@ -266,7 +266,7 @@ An Intel Mac can't run the big model fast enough to keep up live, so the work is
   Intel Macs). References and quotes work as usual.
 - Most accurate (slowest) documents: `SCRIPTURE_FINAL_MODEL=large-v3`.
   Lighter live model if it lags: `SCRIPTURE_WHISPER_MODEL=base.en`.
-- Models download once, on first Start (small.en about 500 MB, large-v3-turbo about 1.6 GB).
+- Models download once, by the installer (small.en about 500 MB, large-v3-turbo about 1.6 GB). The installer also fetches backup models (base.en, distil-large-v3), so if a model ever fails to load, Scripture switches to the next one by itself and the panel says "Using backup model"; a transcript made with a backup says so in a `.model.txt` file next to it.
 
 **With OBS on the same Mac:** both apps can take the same audio input at once.
 To keep OBS smooth, record with the hardware encoder (Settings → Output →

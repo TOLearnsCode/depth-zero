@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
 
+def model_chain(primary: str, fallbacks: list[str]) -> list[str]:
+    """`primary` first, then the fallbacks in order, without repeats."""
+    out: list[str] = []
+    for m in [primary, *fallbacks]:
+        if m not in out:
+            out.append(m)
+    return out
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SCRIPTURE_", env_file=".env", extra="ignore")
 
@@ -49,6 +58,12 @@ class Settings(BaseSettings):
     whisper_model: str | None = None
     final_model: str | None = None
     whisper_language: str = "en"
+    # Backup models (faster-whisper names), tried in order when a model fails to load, download
+    # or runs out of memory; nothing to switch on. The chain is the model above (a custom one
+    # first) followed by these. After service / background: large-v3-turbo -> distil-large-v3
+    # -> small.en. Live: small.en -> base.en. Pre-downloaded by the installer.
+    live_fallback_models: list[str] = ["base.en"]
+    final_fallback_models: list[str] = ["distil-large-v3", "small.en"]
     # CPU threads for faster-whisper; 0 = half the cores, leaving the rest for OBS etc.
     cpu_threads: int = 0
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)

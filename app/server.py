@@ -119,7 +119,16 @@ class Hub:
 
     def post_public(self) -> dict:
         return {"state": self.post["state"], "error": self.post["error"],
-                "service": self.post["service"], "files": sorted(self.post["files"])}
+                "service": self.post["service"], "files": sorted(self.post["files"]),
+                "note": self.post.get("note")}
+
+    def note_model(self, transcriber) -> None:
+        """Tell the panel when the live model is a backup (the usual one failed to load)."""
+        name = getattr(transcriber, "model_name", None)
+        self.status["model_note"] = (f"Using backup model ({name})"
+                                     if getattr(transcriber, "is_backup", False) else None)
+        log.info("live speech model: %s%s", name, " (backup)" if self.status["model_note"] else "")
+        self.from_thread(self.to_operators({"type": "status", "status": self.status}))
 
     def sections_changed(self) -> None:
         self.log.save()
@@ -202,6 +211,7 @@ class Hub:
 
                 log.info("speech to text: %s", describe())
                 transcriber = make_transcriber()
+                self.note_model(transcriber)
                 self.open_recorder()
                 self._audio = AudioWindows(settings.audio_device, settings.sample_rate,
                                            settings.window_seconds, settings.hop_seconds,
@@ -320,7 +330,9 @@ class Hub:
                 files = post_service(wav, base, self.detector.fresh(), self.post_transcribe, title)
                 doc_title = f"Service — {date}" if date else None
                 files.update(self._final_documents(files, base, sections, doc_title))
-                self.post = {"state": "done", "files": files, "error": None, "service": wav.stem}
+                note = files[".model.txt"].read_text().strip() if ".model.txt" in files else None
+                self.post = {"state": "done", "files": files, "error": None, "service": wav.stem,
+                             "note": note}
                 log.info("post-service transcript written: %s.*", base)
                 if date:
                     self._export(self._final_sources(files, sections, date, wav), wav.stem)
