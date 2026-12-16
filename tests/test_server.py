@@ -27,6 +27,7 @@ def test_pages(client):
 def test_inject_and_send_live(client):
     with client.websocket_connect("/ws/operator") as op, client.websocket_connect("/ws/display") as disp:
         assert op.receive_json()["type"] == "state"
+        assert disp.receive_json()["type"] == "background"  # a display is told its background first
         r = client.post("/api/inject", json={"text": "turn to Romans 8:28"})
         item = r.json()["new_suggestions"][0]
         assert item["reference"] == "Romans 8:28"
@@ -93,10 +94,12 @@ def test_every_display_gets_the_verse(client):
             client.websocket_connect("/ws/display") as d1, \
             client.websocket_connect("/ws/display") as d2:
         op.receive_json()
+        assert d1.receive_json()["type"] == d2.receive_json()["type"] == "background"
         item = client.post("/api/inject", json={"text": "turn to John 3:16"}).json()["new_suggestions"][0]
         op.send_json({"type": "send_live", "item": item})
         assert d1.receive_json()["reference"] == d2.receive_json()["reference"] == "John 3:16"
         with client.websocket_connect("/ws/display") as late:  # a Mac that joins later
+            assert late.receive_json()["type"] == "background"
             assert late.receive_json()["reference"] == "John 3:16"
 
 

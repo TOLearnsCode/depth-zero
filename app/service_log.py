@@ -53,13 +53,16 @@ class ServiceLog:
         self.entries: list[LogEntry] = []
         self.segments: list[Segment] = []
         self.started_at: float | None = None
+        self.test = False  # a played-back recording ('Test with a recording'), not a real service
         self.sections = Sections()
         self._next_id = 1
 
     # ----------------------------------------------------------------- session
 
-    def start(self, now: float | None = None) -> None:
-        """Begin a new service (clears the log)."""
+    def start(self, now: float | None = None, test: bool = False) -> None:
+        """Begin a new service (clears the log). `test`: marked TEST in every title and
+        folder name so it can never be mistaken for a real service."""
+        self.test = test
         self.entries.clear()
         self.segments.clear()
         self.sections.clear()
@@ -113,11 +116,11 @@ class ServiceLog:
                 f"{datetime.fromtimestamp(self.started_at):%H:%M}")
 
     def date_label(self) -> str | None:
-        """'Sunday 13 December 2026': the day of this service."""
+        """'Sunday 13 December 2026': the day of this service ('TEST - ...' for a test)."""
         if self.started_at is None:
             return None
         d = datetime.fromtimestamp(self.started_at)
-        return f"{d:%A} {d.day} {d:%B %Y}"
+        return ("TEST - " if self.test else "") + f"{d:%A} {d.day} {d:%B %Y}"
 
     def document_title(self) -> str | None:
         return None if self.started_at is None else "Service — " + self.date_label()
@@ -217,5 +220,5 @@ class ServiceLog:
         if not path:
             return
         data = {"started_at": datetime.fromtimestamp(self.started_at).isoformat(timespec="seconds"),
-                "entries": self.to_list(), "sections": self.sections.to_list()}
+                "test": self.test, "entries": self.to_list(), "sections": self.sections.to_list()}
         path.write_text(json.dumps(data, indent=1))

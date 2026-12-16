@@ -25,6 +25,21 @@
       <button id="listen" class="btn btn-listen" type="button">Start listening</button>
       <div class="meter" title="Input level" aria-hidden="true"><div id="level"></div></div>
     </div>
+    <div id="sound-status" class="sound-status" role="status" aria-live="polite" aria-atomic="true" data-state="idle">
+      <span class="sound-head">
+        <span class="sound-icon" aria-hidden="true">
+          <svg class="icon si-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          <svg class="icon si-starting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="14 8"/></svg>
+          <svg class="icon si-receiving" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h2"/><path d="M6 8v8"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 9v6"/><path d="M22 12h-2"/></svg>
+          <svg class="icon si-silent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <svg class="icon si-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+        </span>
+        <span id="sound-state" class="sound-state">Not listening</span>
+        <span class="sound-live-meter" aria-hidden="true"><span class="sound-live-bar"></span></span>
+        <span id="sound-device" class="sound-device"></span>
+      </span>
+      <span id="sound-message" class="sound-message"></span>
+    </div>
     <div class="service-meta">
       <span id="clock" class="clock" title="Time since the service started">--:--</span>
       <span id="date" class="date" title="The service these transcriptions are for"></span>
@@ -106,6 +121,18 @@
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
             <span>Open backup display</span>
           </a>
+          <button id="bg-open" class="menu-item" type="button" title="Choose the picture behind the verses on the backup display (/display). ProPresenter keeps its own look.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Display background…</span>
+          </button>
+          <button id="sound-open" class="menu-item" type="button" title="Choose which input the desk feed comes in on, and check that sound is arriving">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span>Sound input…</span>
+          </button>
+          <button id="test-open" class="menu-item" type="button" title="Play a recording through Scripture as if it came from the desk, to see how this Mac copes. Nothing is mixed up with a real service.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Test with a recording…</span>
+          </button>
           <button id="reset" class="menu-item menu-item-danger" type="button" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
             <span>New service</span>
@@ -136,6 +163,7 @@
 
 <div id="timeline" class="timeline" aria-label="Service timeline"></div>
 <p id="model-note" class="chip" role="status" hidden></p>
+<p id="test-banner" class="chip" role="status" hidden></p>
 <p id="error" class="error" role="alert" hidden></p>
 
 <main id="main-stage">
@@ -283,6 +311,72 @@
   </section>
 
   <p class="pp-foot"><button id="pp-off" class="link-btn" type="button">Turn ProPresenter off</button></p>
+</dialog>
+<dialog id="test-dialog" class="pp-dialog" aria-labelledby="test-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="test-title">Test with a recording</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Plays a recording through Scripture at normal speed, as if it came from the desk: live transcript, suggestions, Send live, recording and the final transcript. It shows whether this Mac keeps up. Everything is marked <b>TEST</b>, so it is never mixed up with a real service.</p>
+  <section class="pp-step">
+    <div class="pp-row">
+      <label for="test-file" class="pp-label">Recording</label>
+      <input id="test-file" type="file" accept=".wav,.m4a,.mp3,.mp4,audio/*,video/mp4">
+    </div>
+    <div class="pp-row">
+      <button id="test-start" class="btn live" type="button">Start test</button>
+      <button id="test-stop" class="btn ghost" type="button" hidden>Stop test</button>
+    </div>
+    <p id="test-msg" class="pp-msg" role="status"></p>
+    <p id="test-progress" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="bg-dialog" class="pp-dialog bg-dialog" aria-labelledby="bg-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="bg-title">Display background</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">The picture behind the verses on the backup display (<b>/display</b>) on every screen. Clearing a verse never removes it. ProPresenter keeps its own look.</p>
+  <section class="pp-step">
+    <fieldset id="bg-list" class="bg-list">
+      <legend class="sr-only">Background</legend>
+      <!-- filled by operator.js, one per background:
+           <div class="bg-option" data-id="..." data-kind="builtin|own">
+             <label class="bg-choice"><input type="radio" name="bg-choice">
+               <span class="bg-swatch"></span> <span class="bg-name">Name</span> <small class="bg-credit"></small></label>
+             <button class="btn ghost bg-delete" type="button">Delete</button>  (own uploads only)
+           </div> -->
+    </fieldset>
+    <div class="bg-upload-box">
+      <label for="bg-file" class="bg-upload-label">Add your own picture</label>
+      <div class="pp-row bg-upload-row">
+        <input id="bg-file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        <button id="bg-upload" class="btn live" type="button">Add picture</button>
+      </div>
+    </div>
+    <p id="bg-msg" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="sound-dialog" class="pp-dialog sound-dialog" aria-labelledby="sound-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="sound-title">Sound input</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Choose the input the desk feed comes in on. Scripture remembers it. Press <b>Test sound</b> before the service: the bar should move when someone speaks.</p>
+  <section class="pp-step">
+    <fieldset id="sound-devices" class="sound-devices">
+      <legend class="sound-legend">Input</legend>
+      <!-- filled by operator.js: one <label class="sound-device-option"><input type="radio" name="sound-device"> name (channels)</label> per input -->
+    </fieldset>
+    <p id="sound-msg" class="pp-msg" role="status"></p>
+    <div class="sound-test-box">
+      <div class="pp-row sound-test-row">
+        <button id="sound-test" class="btn live" type="button">Test sound</button>
+        <div class="meter" title="Input level" aria-hidden="true"><div id="sound-meter"></div></div>
+      </div>
+      <p id="sound-result" class="pp-msg" role="status"></p>
+    </div>
+  </section>
 </dialog>
 <script src="/static/operator.js"></script>
 </body>

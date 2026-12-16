@@ -17,8 +17,9 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
-      renderPost(m.post); renderSections(); renderDate();
+      renderPost(m.post); renderSections(); renderDate(); renderTest(); renderSound(m.sound);
       break;
+    case "background": if (bgDlg.open) loadBackgrounds(); break;  // another tab changed it
     case "sections": state.sections = m.sections; renderSections(); break;
     case "transcript": appendTranscript(m.text, m.t); break;
     case "suggestions":
@@ -41,7 +42,16 @@ function handle(m) {
       break;
     }
     case "post": renderPost(m.post); break;
-    case "level": $("level").style.width = Math.min(100, m.rms * 1500) + "%"; break;
+    case "test": state.test = m.test; renderTest(); break;
+    case "level": {
+      const pct = Math.min(100, m.rms * 1500) + "%";
+      $("level").style.width = pct;
+      const bar = document.querySelector("#sound-status .sound-live-bar");
+      if (bar) bar.style.width = pct;
+      break;
+    }
+    case "sound": renderSound(m); break;
+    case "sound_test": renderSoundTest(m); break;
   }
 }
 
@@ -234,7 +244,7 @@ $("inject-form").onsubmit = (e) => { e.preventDefault(); send({ type:"inject", t
 
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
-  if (document.getElementById("pp-dialog").open) return;  // keys belong to the dialog
+  if (document.querySelector("dialog[open]")) return;  // keys belong to the dialog
   if (e.key === "Enter") { e.preventDefault(); sendLive(); }
   else if (e.key === "Escape") send({ type:"clear" });
   else if (e.key === "ArrowRight") $("nudge-fwd").click();
@@ -249,7 +259,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("click", (e) => {
   const menu = $("export-menu");
   if (!menu || !menu.open) return;
-  if (!menu.contains(e.target) || e.target.closest("a, #reset")) menu.open = false;
+  if (!menu.contains(e.target) || e.target.closest("a, #reset, #test-open, #sound-open, #bg-open")) menu.open = false;
 });
 
 (function initTheme() {
@@ -370,6 +380,185 @@ $("quit").onclick = async () => {
     + "Scripture has closed. You can close this window.</p>";
 };
 $("pp-off").onclick = async () => { await api("/api/propresenter/disconnect", {}); ppDlg.close(); };
+
+// ---- Test with a recording (Menu): plays a file through the live pipeline at real speed
+const testDlg = $("test-dialog");
+const minSec = (s) => `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+function testText(t) {
+  if (!t) return "";
+  if (t.error && !t.playing) return `TEST stopped: ${t.error}`;
+  const keeping = t.skipped >= 1 ? `live skipped ${Math.round(t.skipped)} s of audio${t.behind ? " (still behind)" : ""}` : "live is keeping up";
+  if (t.playing) return t.duration
+    ? `TEST: playing ${fmt(t.position)} of ${fmt(t.duration)}. ${keeping[0].toUpperCase() + keeping.slice(1)}.`
+    : "TEST: getting the recording ready…";
+  if (t.final_seconds != null)
+    return `TEST finished (${fmt(t.position)} played, ${keeping}). The final transcript took ${minSec(t.final_seconds)} after Stop`
+      + `${t.final_model ? " with " + t.final_model : ""}. A timing summary is saved with the transcripts.`;
+  return `TEST stopped at ${fmt(t.position)} (${keeping}). Making the final transcript… the clock runs until it says ready.`;
+}
+function renderTest() {
+  const t = state.test, text = testText(t);
+  $("test-banner").hidden = !text; $("test-banner").textContent = text;
+  $("test-progress").textContent = text;
+  $("test-start").disabled = !!(t && t.playing);
+  $("test-stop").hidden = !(t && t.playing);
+}
+function testMsg(text, kind) { const el = $("test-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+$("test-open").onclick = () => { $("export-menu").open = false; testMsg(""); renderTest(); testDlg.showModal(); };
+$("test-stop").onclick = () => send({ type: "stop" });
+$("test-start").onclick = async () => {
+  const file = $("test-file").files[0];
+  if (!file) { testMsg("Choose a recording first (.wav, .m4a, .mp3 or .mp4).", "bad"); return; }
+  const real = state.started_at && !(state.date || "").startsWith("TEST") && (state.log.length || state.transcript);
+  if (real && !confirm("This clears the current service from the screen (its files stay saved). Start the test?")) return;
+  $("test-start").disabled = true;
+  testMsg("Copying the recording… a long one takes a moment.");
+  const r = await fetch("/api/test/start", { method: "POST", body: file,
+    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" },
+  }).then((x) => x.json()).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  $("test-start").disabled = false;
+  if (!r.ok) { testMsg(r.error, "bad"); return; }
+  testMsg("Test started. It plays at normal speed; press Stop test to end it early.", "ok");
+};
+
+// ---- Menu > Display background… (app/backgrounds.py; /api/backgrounds)
+// GET list -> {chosen, backgrounds:[{id,name,kind,css,url,darken,credit,licence,chosen,deletable}]}
+const bgDlg = $("bg-dialog");
+function bgMsg(text, kind) { const el = $("bg-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function renderBackgrounds(r) {
+  const box = $("bg-list");
+  box.querySelectorAll(".bg-option").forEach((n) => n.remove());
+  r.backgrounds.forEach((b) => {
+    const row = document.createElement("div");
+    row.className = "bg-option"; row.dataset.id = b.id; row.dataset.kind = b.kind;
+    const label = document.createElement("label"); label.className = "bg-choice";
+    const radio = document.createElement("input");
+    radio.type = "radio"; radio.name = "bg-choice"; radio.checked = b.chosen;
+    radio.onchange = () => chooseBackground(b.id);
+    const sw = document.createElement("span"); sw.className = "bg-swatch";
+    sw.style.background = b.url ? "center / cover url(" + JSON.stringify(b.url) + ")" : (b.css || "#000");
+    sw.style.setProperty("--darken", String(b.darken || 0));
+    const name = document.createElement("span"); name.className = "bg-name"; name.textContent = b.name;
+    label.append(radio, sw, name);
+    const shortCredit = (b.credit || "").replace(/\s*·\s*https?:\/\/\S+/g, "").trim();
+    const displayCredit = [shortCredit, b.licence].filter(Boolean).join(" · ");
+    const fullCredit = [b.credit, b.licence].filter(Boolean).join(" · ");
+    if (displayCredit) {
+      const c = document.createElement("small"); c.className = "bg-credit";
+      c.textContent = displayCredit; c.title = fullCredit; label.append(c);
+    }
+    row.append(label);
+    if (b.deletable) {
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "btn ghost bg-delete"; del.textContent = "Delete";
+      del.setAttribute("aria-label", "Delete " + b.name);
+      del.onclick = () => deleteBackground(b);
+      row.append(del);
+    }
+    box.append(row);
+  });
+}
+async function bgCall(url, opts) {
+  return fetch(url, opts).then((x) => x.json()).catch(() => ({ ok: false, error: "The app didn't answer." }));
+}
+async function loadBackgrounds() { renderBackgrounds(await bgCall("/api/backgrounds")); }
+async function chooseBackground(id) {
+  const r = await bgCall("/api/backgrounds/chosen", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+  if (!r.ok) { bgMsg(r.error, "bad"); loadBackgrounds(); return; }
+  bgMsg("Changed. Every display now shows it.", "ok"); renderBackgrounds(r);
+}
+async function deleteBackground(b) {
+  if (!confirm("Delete “" + b.name + "”?")) return;
+  const r = await bgCall("/api/backgrounds/" + encodeURIComponent(b.id), { method: "DELETE" });
+  if (!r.ok) { bgMsg(r.error, "bad"); return; }
+  bgMsg("Deleted.", "ok"); renderBackgrounds(r);
+}
+$("bg-upload").onclick = async () => {
+  const file = $("bg-file").files[0];
+  if (!file) { bgMsg("Choose a JPG, PNG or WebP picture first.", "bad"); return; }
+  $("bg-upload").disabled = true; bgMsg("Adding…");
+  const r = await bgCall("/api/backgrounds", { method: "POST", body: file,
+    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" } });
+  $("bg-upload").disabled = false;
+  if (!r.ok) { bgMsg(r.error, "bad"); return; }
+  $("bg-file").value = "";
+  bgMsg("Added. Tick it to use it.", "ok"); loadBackgrounds();
+};
+$("bg-open").onclick = () => { $("export-menu").open = false; bgMsg(""); loadBackgrounds(); bgDlg.showModal(); };
+
+// ---- Sound status line + Menu > Sound input (the sound message: see app/sound.py, Hub.sound_info)
+const SOUND_LABEL = { idle: "Not listening", starting: "Starting…", receiving: "Sound OK",
+                      silent: "No sound", error: "Input problem" };
+let soundNow = null;
+function renderSound(s) {
+  if (!s) return;
+  soundNow = s;
+  const box = $("sound-status");
+  box.dataset.state = s.state;
+  box.setAttribute("aria-live", s.state === "error" ? "assertive" : "polite");
+  $("sound-state").textContent = SOUND_LABEL[s.state] || s.state;
+  const dev = $("sound-device");
+  dev.textContent = s.device || "";
+  dev.title = s.device || "";
+  $("sound-message").textContent = s.message || "";
+  const bar = box.querySelector(".sound-live-bar");
+  if (bar) bar.style.width = s.state === "receiving" ? Math.min(100, (s.rms || 0) * 1500) + "%" : "0%";
+  if (!soundDlg.open) return;
+  soundBusy();
+}
+const soundDlg = $("sound-dialog");
+let soundTestRunning = false;
+function soundMsg(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function soundBusy() {
+  const listening = !!state.listening || (soundNow && soundNow.state !== "idle" && soundNow.state !== "error");
+  $("sound-test").disabled = listening || soundTestRunning;
+  document.querySelectorAll("input[name=sound-device]").forEach((r) => (r.disabled = listening));
+  if (listening) soundMsg("sound-msg", "Press Stop to change the input or test the sound.", "warn");
+}
+async function loadSoundDevices() {
+  const r = await api("/api/devices").catch(() => null);
+  const box = $("sound-devices");
+  box.querySelectorAll("label").forEach((n) => n.remove());
+  if (!r) { soundMsg("sound-msg", "The app didn't answer.", "bad"); return; }
+  const options = [{ name: "", label: `Mac's default input${r.default ? " (" + r.default + ")" : ""}`, current: !r.saved }]
+    .concat(r.devices.map((d) => ({ name: d.name, label: `${d.name} (${d.channels} ch)`, current: !!r.saved && d.name === r.saved })));
+  for (const o of options) {
+    const label = document.createElement("label");
+    label.className = "sound-device-option";
+    const radio = document.createElement("input");
+    radio.type = "radio"; radio.name = "sound-device"; radio.value = o.name; radio.checked = o.current;
+    radio.onchange = () => chooseSound(o.name);
+    label.append(radio, " " + o.label);
+    box.appendChild(label);
+  }
+  soundMsg("sound-msg", r.message, r.message ? "warn" : "");
+  soundBusy();
+}
+async function chooseSound(name) {
+  const r = await api("/api/audio/device", { name: name || null }).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  if (!r.ok) { soundMsg("sound-msg", r.error, "bad"); loadSoundDevices(); return; }
+  soundMsg("sound-msg", name ? `Using ${name}.` : "Using the Mac's default input.", "ok");
+}
+function renderSoundTest(m) {
+  $("sound-meter").style.width = Math.min(100, m.rms * 1500) + "%";
+  if (!m.done) { soundTestRunning = true; soundMsg("sound-result", `Listening… ${Math.ceil(m.seconds_left)} s. Speak, or play something from the desk.`); return; }
+  soundTestRunning = false;
+  soundMsg("sound-result", m.message, m.error ? "bad" : m.heard ? "ok" : "warn");
+  soundBusy();
+}
+$("sound-open").onclick = () => {
+  $("export-menu").open = false; soundMsg("sound-result", ""); $("sound-meter").style.width = "0";
+  soundDlg.showModal(); loadSoundDevices();
+};
+$("sound-test").onclick = async () => {
+  soundMsg("sound-result", "Starting…");
+  const r = await api("/api/audio/test", {}).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  if (!r.ok) { soundMsg("sound-result", r.error, "bad"); return; }
+  soundTestRunning = true; soundBusy();
+};
+soundDlg.addEventListener("close", () => {
+  if (soundTestRunning) { soundTestRunning = false; api("/api/audio/test/stop", {}); }
+});
 
 renderSuggestions();
 connect();

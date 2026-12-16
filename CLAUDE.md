@@ -108,6 +108,11 @@ app/
                    message, shows/clears verses. Set up from Menu > Connect ProPresenter;
                    saved to data/propresenter.json (version 6|7, mode 0600, PP6 password never sent to the
                    browser; files without a version are PP7; tests patch the path).
+  backgrounds.py   /display backgrounds: built-in (static/backgrounds/manifest.json) + own uploads (data/backgrounds/),
+                   chosen one in data/display.json, broadcast to every /display; clearing a verse never removes it
+  sound.py         is sound arriving: remembered input (data/audio.json, by name), input picking,
+                   plain-English open errors, the 5 s "Test sound"; Hub.sound_info() feeds the
+                   `sound` WebSocket message (idle|starting|receiving|silent|error)
   recorder.py      WAV recorder for the desk feed (header patched as it goes; crash-safe)
   service_log.py   timestamped log of every scripture mentioned / sent live, plus the
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
@@ -121,6 +126,8 @@ app/
   incremental.py   Intel: low-priority worker process transcribes the growing WAV in ~5 min chunks
                    (cut at quiet points, same model/beam 5) into <start>.partial.json(l); paused
                    (SIGSTOP) while live lags; Stop then only does the tail (falls back to whole file)
+  testrun.py       "Test with a recording": upload filename checks + the timing summary text;
+                   audio.py FileAudioSource is the mic's twin that plays a file at real speed
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
                    (`post_service()` runs automatically after Stop)
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
@@ -156,6 +163,9 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    time since the service started (clock starts on first Start listening or
    first detection; "New service" restarts it). Export: `/api/log`,
    `/api/log.csv`, `/api/log.txt` (MM:SS lines, `?live_only=true`).
+-> while listening the panel gets a `sound` message every 0.5 s (state, device, level, plain line:
+   "No sound for 20 seconds" after `silence_warn_seconds`, or why the input won't open); the input
+   is chosen in Menu > Sound input (`/api/devices`, `/api/audio/device`, `/api/audio/test`).
 -> the live transcript is saved too: `/api/transcript.txt|.srt|.vtt`.
 -> the feed is recorded to `data/logs/<start>.wav`; after Stop the whole recording is
    transcribed in the background (better punctuation and accuracy than live windows):
@@ -163,6 +173,11 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    `scripts/transcribe_file.py` does the same for any other recording.
    On Intel, `app/incremental.py` already transcribed most of it during the service
    (`SCRIPTURE_BACKGROUND_TRANSCRIBE`, on by default), so the final transcript is ready minutes after Stop.
+-> Menu > "Test with a recording…" plays an uploaded file (data/test/, one at a time) through this
+   same pipeline via `FileAudioSource` (same windows, recorder sink, skip-ahead and governor as
+   the mic), marked TEST in the log, document and folder name ("Transcriptions - TEST - <date>").
+   `<start>.timing.txt` (also in the folder as "Timing - TEST - <date>.txt") reports audio length,
+   live skipped seconds, background progress at Stop, Stop-to-final-ready time and models.
 
 ## Conventions
 

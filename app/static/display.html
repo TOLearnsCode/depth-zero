@@ -11,7 +11,6 @@
     --ref: #f1dcae;
     --ref-rule: rgba(241, 220, 174, 0.5);
     --hint: rgba(255, 255, 255, 0.35);
-    --shade: rgba(0, 0, 0, 0.42);  /* darkens the photo so the verse stays readable */
     --font-verse: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
     --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   }
@@ -35,18 +34,12 @@
     opacity: 0;
     transition: opacity 0.45s ease;
   }
-  /* Background photo (pick with ?bg=waves|glow|none), dimmed by a soft vignette. */
-  body.bg-waves { background-image: url("/static/backgrounds/waves.jpg"); }
-  body.bg-glow  { background-image: url("/static/backgrounds/glow.jpg"); }
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    background: radial-gradient(ellipse at center, var(--shade), rgba(0, 0, 0, 0.55));
-  }
-  body.bg-glow { --shade: rgba(0, 0, 0, 0.12); }  /* already dark: shade it less */
-  body.bg-none::before { display: none; }
+  /* Background: its own layers, painted by display.js from the "background" message.
+     Clearing a verse only fades #stage, so the background is always there.
+     #bg = the picture or gradient, #bg-shade = the black overlay (opacity set from "darken"). */
+  #bg, #bg-shade { position: fixed; inset: 0; z-index: 0; }
+  #bg { background: var(--bg) center / cover no-repeat; }
+  #bg-shade { background: #000; opacity: 0; pointer-events: none; transition: opacity 0.45s ease; }
   #stage, #hint { z-index: 1; }
   #stage.show { opacity: 1; }
   #text {
@@ -56,7 +49,7 @@
     text-wrap: balance;
     font-kerning: normal;
     max-width: 100%;
-    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.55);
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.72), 0 4px 28px rgba(0, 0, 0, 0.5);
   }
   #ref {
     margin-top: 3vh;
@@ -69,6 +62,7 @@
     line-height: 1.1;
     letter-spacing: 0.06em;
     color: var(--ref);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
   }
   #ref:not(:empty)::before {
     content: "";
@@ -79,6 +73,7 @@
     width: 48px;
     height: 1px;
     background: var(--ref-rule);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   }
   #hint {
     position: fixed;
@@ -89,15 +84,13 @@
     letter-spacing: 0.02em;
   }
   @media (prefers-reduced-motion: reduce) {
-    #stage { transition: none; }
+    #stage, #bg-shade { transition: none; }
   }
 </style>
 </head>
 <body>
-<script>
-  // Background: /display (red waves), /display?bg=glow (orange glow), /display?bg=none (plain).
-  document.body.className = "bg-" + (new URLSearchParams(location.search).get("bg") || "waves");
-</script>
+<div id="bg" aria-hidden="true"></div>
+<div id="bg-shade" aria-hidden="true"></div>
 <div id="stage"><div id="text"></div><div id="ref"></div></div>
 <div id="hint">Double-click for full screen</div>
 <script>
@@ -128,9 +121,26 @@ function show(m) {
 }
 function clear() { stage.classList.remove("show"); }
 
+// Background (chosen in the operator panel; every open display changes together).
+// m = {type:"background", id, name, css|null, url|null, darken 0..0.9}
+const bgEl = document.getElementById("bg"), shadeEl = document.getElementById("bg-shade");
+function setBackground(m) {
+  if (m.url) {
+    bgEl.style.background = "var(--bg) url(" + JSON.stringify(m.url) + ") center / cover no-repeat";
+  } else {
+    bgEl.style.background = m.css || "var(--bg)";
+  }
+  shadeEl.style.opacity = String(m.darken || 0);
+}
+
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/display`);
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); m.type === "live" ? show(m) : m.type === "clear" && clear(); };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "live") show(m);
+    else if (m.type === "clear") clear();  // verse only: never touches the background
+    else if (m.type === "background") setBackground(m);
+  };
   ws.onclose = () => setTimeout(connect, 1500);
   setInterval(() => ws.readyState === 1 && ws.send("ping"), 20000);
 }

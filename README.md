@@ -40,6 +40,10 @@ Before the service:
    [ProPresenter](#propresenter)).
 3. Check the date at the top is today's. If the last service is still showing, use
    **Menu → New service**.
+4. Check the sound: **Menu → Sound input…**, pick the desk's input if it isn't already
+   chosen, and press **Test sound**. The bar should move when someone speaks. While
+   listening, the line next to the button says **Sound OK**, or **No sound** if nothing
+   has come in for 20 seconds (check the desk cable or the input).
 
 During the service:
 
@@ -224,9 +228,10 @@ document title carries the service's date.
 ### Feeding audio from the desk (or a mic)
 
 Any input the Mac sees works: a USB mic, an audio interface, or the mixer's USB out.
-`GET /api/devices` lists them; put the name in `.env` as
-`SCRIPTURE_AUDIO_DEVICE="Behringer UMC204HD"` (part of the name is enough). With no setting
-the Mac's default input is used. [BlackHole](https://existential.audio/blackhole/) is only
+Pick one in **Menu → Sound input…** (remembered by name in `data/audio.json`; it can only
+be changed while stopped). `GET /api/devices` lists them; or put the name in `.env` as
+`SCRIPTURE_AUDIO_DEVICE="Behringer UMC204HD"` (part of the name is enough). With nothing
+chosen the Mac's default input is used. [BlackHole](https://existential.audio/blackhole/) is only
 needed to route audio from another app on the same Mac.
 
 ### Running on an Intel Mac (next to OBS)
@@ -283,11 +288,29 @@ SCRIPTURE_FAKE_TRANSCRIBER=1 uvicorn app.server:app --port 8000
 Use the panel's **Rehearse** box (or `POST /api/inject {"text": "..."}`) to feed text as if
 it were spoken.
 
+### Testing on the church Mac
+
+To find out how the iMac copes without waiting for a service: open **Menu → Test with a
+recording…**, choose a sermon file (`.wav`, `.m4a`, `.mp3` or `.mp4`) and press **Start test**.
+Scripture plays it at normal speed through everything a service uses: live transcript,
+suggestions, **Send live** (to ProPresenter too), the recording, the background transcript and
+the live "skip ahead if behind" guard. The bar under the header shows the playing time and
+whether live is keeping up. When the file ends (or you press Stop) the final transcript is made
+as usual; the bar then shows how long that took. Everything is marked **TEST** (the folder is
+"Transcriptions - TEST - <day>"), so it never mixes with a real service. The summary is saved
+next to the transcripts as `data/logs/<start>.timing.txt` and inside the TEST folder as
+"Timing - TEST - <day>.txt": audio length, seconds of audio live skipped, how much of the
+background transcript was done at Stop, seconds from Stop to the final transcript, and the models
+used. The chosen file is copied to `data/test/` (one at a time), not to Documents. Don't run it
+while a real service is listening.
+
 ### Screens on other Macs
 
 Any computer on the same network can show the display. On each Mac that drives a
 screen, open `http://<sound-desk-mac>.local:8000/display` (the name is in System
 Settings → General → Sharing → Local hostname), then double-click it for full screen.
+**Menu → Display background…** picks the picture behind the verses (built-in, or add your own JPG/PNG/WebP); every display changes together, and Clear only removes the verse. ProPresenter keeps its own look.
+
 Every display updates on the same Send live, and a display that connects late shows
 whatever is already live. If macOS asks whether to allow incoming connections for
 Python on the sound-desk Mac, click Allow.

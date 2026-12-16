@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     index_path: Path = DATA / "verses.faiss"
     translation: str = "KJV"
     log_dir: Path = DATA / "logs"  # one JSON service log per session
+    test_dir: Path = DATA / "test"  # the recording picked for 'Test with a recording' (one at a time)
     # one tidy folder per service ("Transcriptions - Sunday 13 December 2026"),
     # refreshed after Stop and on every download
     export_dir: Path = Path.home() / "Documents" / "Service Transcriptions"
@@ -38,6 +39,9 @@ class Settings(BaseSettings):
     window_seconds: float = 6.0
     hop_seconds: float = 1.5
     silence_rms: float = 0.004  # windows quieter than this are skipped
+    silence_warn_seconds: float = 20.0  # no sound this long while listening -> "No sound" warning
+    sound_test_seconds: float = 5.0  # Menu > Sound input > Test sound listens this long
+    audio_config_path: Path = DATA / "audio.json"  # the input chosen in the panel (by name)
     record_audio: bool = True  # save the feed to data/logs/<start>.wav
     post_transcribe: bool = True  # after Stop, whole-recording transcript into <start>.final.*
     # Intel (faster-whisper): transcribe the recording in ~5 minute chunks DURING the service,
@@ -95,6 +99,10 @@ class Settings(BaseSettings):
     propresenter_message_id: str = "Scripture"  # message name, UUID or index
     propresenter_text_token: str = "Text"
     propresenter_reference_token: str = "Reference"
+    # /display backgrounds (app/backgrounds.py): own uploads, the chosen one, upload size cap
+    backgrounds_dir: Path = DATA / "backgrounds"
+    display_config_path: Path = DATA / "display.json"
+    background_max_bytes: int = 25 * 1024 * 1024
     # Saved by Menu > Connect ProPresenter (host, port, theme); overrides the values above.
     propresenter_config_path: Path = DATA / "propresenter.json"
 
