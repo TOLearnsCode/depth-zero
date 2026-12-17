@@ -133,7 +133,9 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 def _about(src: Sources, files: dict) -> str:
     n_test = sum(1 for p in src.parts if p.kind == "testimony")
     has_word = any(p.kind == "word" for p in src.parts)
-    lines = [
+    lines = ["TEST RUN: a recording played through Scripture to measure this Mac, "
+             "not a real service.", ""] if src.date.startswith("TEST - ") else []
+    lines += [
         f"Transcriptions for {src.date}",
         "",
         f"Service document - {src.date}  (.docx for Word / Pages, .txt for anything)",

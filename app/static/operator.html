@@ -4,98 +4,380 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scripture — Operator</title>
+<script>
+(function () {
+  var t = null;
+  try { t = localStorage.getItem("scripture-theme"); } catch (e) {}
+  if (t === "light" || t === "dark") {
+    document.documentElement.setAttribute("data-theme", t);
+  }
+})();
+</script>
 <link rel="stylesheet" href="/static/operator.css">
 </head>
 <body>
-<header>
-  <button id="listen" class="btn">Start listening</button>
-  <div class="meter" title="Input level"><div id="level"></div></div>
-  <span id="clock" class="clock" title="Time since the service started">--:--</span>
-  <span id="date" class="date" title="The service these transcriptions are for"></span>
-  <span id="chip-translation" class="chip">—</span>
-  <span id="chip-semantic" class="chip">Paraphrase</span>
-  <span id="chip-pp" class="chip">ProPresenter</span>
-  <span id="chip-conn" class="chip bad">Disconnected</span>
-  <span id="chip-post" class="chip" hidden></span>
-  <span class="spacer"></span>
-  <a href="/display" target="_blank" class="btn ghost">Open display ↗</a>
-  <button id="reset" class="btn ghost" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">New service</button>
-</header>
-<nav class="sections">
-  <span class="now">Now:</span>
-  <button class="sec-btn" data-kind="word" title="Click when the pastor starts preaching. Spoken cues never end the Word.">The Word</button>
-  <button class="sec-btn" data-kind="testimony" title="Usually switches on its own when someone says &quot;it's testimony time&quot;">Testimony</button>
-  <button class="sec-btn" data-kind="announcements">Announcements</button>
-  <button class="sec-btn" data-kind="other" title="Worship, prayer, offering… (not put in the document)">Other</button>
-  <span id="testifier-box" class="row" hidden>
-    <input id="testifier" placeholder="Testifier's name" autocomplete="off" title="Picked up when they say their name; type to correct it">
-    <button id="next-testifier" class="btn ghost" title="The next person has come up to testify">Next testifier</button>
-  </span>
-  <span class="spacer"></span>
-  <span class="doc-links">
-    <a href="/api/document.docx" title="Just the service document: testimonies (with names) and the Word">Word doc</a>
-    <a href="/api/document.txt" target="_blank" title="The same, as plain text">Text</a>
-  </span>
-  <a id="download" href="/api/download.zip" class="btn" title="Everything for this service in one folder: the Word and testimonies (Word + text), one file per testifier, full transcript, scriptures">Download folder</a>
-  <a href="/api/download.zip?audio=true" class="audio-link" title="The same folder with the service recording (large)">+ audio</a>
-</nav>
-<div id="timeline" class="timeline"></div>
-<p id="error" class="error" hidden></p>
+<a href="#main-stage" class="skip-link">Skip to main workspace</a>
+<h1 class="sr-only">Scripture Operator Console</h1>
 
-<main>
-  <section class="col transcript-col">
-    <h2 class="log-head">Transcript
-      <span class="spacer"></span>
-      <a href="/api/transcript.txt" target="_blank" title="Paragraphs with [MM:SS] markers and scripture tags">Text</a>
-      <a href="/api/transcript.srt" title="Subtitles (SRT)">SRT</a>
-      <a href="/api/transcript.vtt" title="Subtitles (WebVTT)">VTT</a>
-    </h2>
-    <div id="transcript" class="transcript"></div>
-    <p id="final" class="final" hidden>
-      <b>Final transcript</b> (whole recording, more accurate):
-      <a href="/api/final/txt" target="_blank">Text</a>
-      <a href="/api/final/plain.txt" target="_blank" title="No timestamps or scripture tags">Plain</a>
-      <a href="/api/final/srt">SRT</a>
-      <a href="/api/final/vtt">VTT</a>
-      <a href="/api/final/scriptures.txt" target="_blank">Scriptures</a>
-      <a href="/api/recording.wav">Audio</a>
-    </p>
-    <h2 class="log-head">Service log
-      <span class="spacer"></span>
-      <a href="/api/log.txt" target="_blank" title="MM:SS Reference lines (YouTube chapters / sermon notes)">Timestamps</a>
-      <a href="/api/log.csv" title="Download the full log as CSV">CSV</a>
-    </h2>
-    <div id="log" class="log"></div>
-    <form id="inject-form" class="row">
-      <input id="inject" placeholder="Rehearse: type what the preacher says…" autocomplete="off">
-      <button class="btn ghost">Feed</button>
-    </form>
-  </section>
-
-  <section class="col">
-    <h2>Suggestions <small>highlighted ≥ <span id="threshold">0.60</span></small></h2>
-    <div id="suggestions" class="suggestions"></div>
-  </section>
-
-  <section class="col">
-    <h2>Preview</h2>
-    <form id="lookup-form" class="row">
-      <input id="lookup" placeholder="Look up: John 3:16, rom 8 28-30" autocomplete="off">
-      <button class="btn ghost">Find</button>
-    </form>
-    <div id="preview" class="card preview empty">Click a suggestion to preview it.</div>
-    <div class="row">
-      <button id="nudge-back" class="btn ghost" title="Previous verse">◀ verse</button>
-      <button id="nudge-fwd" class="btn ghost" title="Next verse">verse ▶</button>
-      <span class="spacer"></span>
-      <button id="send" class="btn live">Send live ⏎</button>
+<header class="topbar">
+  <div class="topbar-group">
+    <div class="listen-wrap">
+      <button id="listen" class="btn btn-listen" type="button">Start listening</button>
+      <div class="meter" title="Input level" aria-hidden="true"><div id="level"></div></div>
     </div>
+    <div id="sound-status" class="sound-status" role="status" aria-live="polite" aria-atomic="true" data-state="idle">
+      <span class="sound-head">
+        <span class="sound-icon" aria-hidden="true">
+          <svg class="icon si-idle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          <svg class="icon si-starting" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="14 8"/></svg>
+          <svg class="icon si-receiving" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h2"/><path d="M6 8v8"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 9v6"/><path d="M22 12h-2"/></svg>
+          <svg class="icon si-silent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <svg class="icon si-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+        </span>
+        <span id="sound-state" class="sound-state">Not listening</span>
+        <span class="sound-live-meter" aria-hidden="true"><span class="sound-live-bar"></span></span>
+        <span id="sound-device" class="sound-device"></span>
+      </span>
+      <span id="sound-message" class="sound-message"></span>
+    </div>
+    <div class="service-meta">
+      <span id="clock" class="clock" title="Time since the service started">--:--</span>
+      <span id="date" class="date" title="The service these transcriptions are for"></span>
+    </div>
+  </div>
 
-    <h2>On screen</h2>
-    <div id="live" class="card live-card empty">Nothing on screen.</div>
-    <button id="clear" class="btn danger">Clear screen  Esc</button>
-  </section>
+  <span class="spacer"></span>
+
+  <div class="topbar-group">
+    <span id="chip-pp" class="chip" role="status">ProPresenter</span>
+
+    <button id="theme-toggle" class="btn ghost icon-btn" type="button" aria-label="Switch to dark theme" title="Toggle light or dark theme">
+      <svg class="icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="icon icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+    </button>
+
+    <details id="export-menu" class="menu">
+      <summary class="btn ghost menu-trigger">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        <span>Menu</span>
+        <svg class="icon icon-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+      </summary>
+      <div class="menu-popover" role="region" aria-label="Menu and exports">
+        <div class="menu-section">
+          <div class="menu-label">Service package</div>
+          <div class="menu-primary-row">
+            <a id="download" href="/api/download.zip" class="btn ghost menu-folder-btn" title="Everything for this service in one folder: the Word and testimonies (Word + text), one file per testifier, full transcript, scriptures">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Download folder</span>
+            </a>
+            <a href="/api/download.zip?audio=true" class="audio-link" title="The same folder with the service recording (large)">+ audio</a>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <div class="menu-label">Service document</div>
+          <div class="menu-links">
+            <a href="/api/document.docx" title="Just the service document: testimonies (with names) and the Word">Word doc</a>
+            <a href="/api/document.txt" target="_blank" title="The same, as plain text">Text</a>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <div class="menu-label">Live transcript</div>
+          <div class="menu-links">
+            <a href="/api/transcript.txt" target="_blank" title="Paragraphs with [MM:SS] markers and scripture tags">Text</a>
+            <a href="/api/transcript.srt" title="Subtitles (SRT)">SRT</a>
+            <a href="/api/transcript.vtt" title="Subtitles (WebVTT)">VTT</a>
+          </div>
+        </div>
+
+        <div class="menu-section">
+          <div class="menu-label">Service log</div>
+          <div class="menu-links">
+            <a href="/api/log.txt" target="_blank" title="MM:SS Reference lines (YouTube chapters / sermon notes)">Timestamps</a>
+            <a href="/api/log.csv" title="Download the full log as CSV">CSV</a>
+          </div>
+        </div>
+
+        <p id="final" class="final menu-section" hidden>
+          <b class="menu-label">Final transcript</b>
+          <span class="menu-note">Whole recording, higher accuracy</span>
+          <span class="menu-links">
+            <a href="/api/final/txt" target="_blank">Text</a>
+            <a href="/api/final/plain.txt" target="_blank" title="No timestamps or scripture tags">Plain</a>
+            <a href="/api/final/srt">SRT</a>
+            <a href="/api/final/vtt">VTT</a>
+            <a href="/api/final/scriptures.txt" target="_blank">Scriptures</a>
+            <a href="/api/recording.wav">Audio</a>
+          </span>
+        </p>
+
+        <div class="menu-section menu-actions">
+          <button id="pp-open" class="menu-item" type="button">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span>Connect ProPresenter</span>
+          </button>
+          <a href="/display" target="_blank" class="menu-item">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            <span>Open backup display</span>
+          </a>
+          <button id="bg-open" class="menu-item" type="button" title="Choose the picture behind the verses on the backup display (/display). ProPresenter keeps its own look.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Display background…</span>
+          </button>
+          <button id="sound-open" class="menu-item" type="button" title="Choose which input the desk feed comes in on, and check that sound is arriving">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span>Sound input…</span>
+          </button>
+          <button id="test-open" class="menu-item" type="button" title="Play a recording through Scripture as if it came from the desk, to see how this Mac copes. Nothing is mixed up with a real service.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Test with a recording…</span>
+          </button>
+          <button id="reset" class="menu-item menu-item-danger" type="button" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+            <span>New service</span>
+          </button>
+          <button id="quit" class="menu-item" type="button" title="Close Scripture completely. Open it again from the Scripture icon.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>Quit Scripture</span>
+          </button>
+        </div>
+      </div>
+    </details>
+  </div>
+</header>
+
+<nav class="sections" aria-label="Service sections">
+  <div class="sec-group" role="group" aria-label="Current part of service" title="Mark the current part of the service. Only The Word and Testimonies go in the document.">
+    <button class="sec-btn" type="button" data-kind="word" title="Click when the pastor starts preaching. Spoken cues never end the Word.">The Word</button>
+    <button class="sec-btn" type="button" data-kind="testimony" title="Usually switches on its own when someone says &quot;it's testimony time&quot;">Testimony</button>
+    <button class="sec-btn" type="button" data-kind="announcements" title="Announcements (not included in the service document)">Announcements</button>
+    <button class="sec-btn" type="button" data-kind="other" title="Worship, prayer, offering… (not included in the document)">Other</button>
+  </div>
+  <span id="testifier-box" class="row" hidden>
+    <label class="sr-only" for="testifier">Testifier's name</label>
+    <input id="testifier" placeholder="Testifier's name" autocomplete="off" title="Picked up when they say their name; type to correct it">
+    <button id="next-testifier" class="btn ghost" type="button" title="The next person has come up to testify">Next testifier</button>
+  </span>
+</nav>
+
+<div id="timeline" class="timeline" aria-label="Service timeline"></div>
+<p id="model-note" class="chip" role="status" hidden></p>
+<p id="test-banner" class="chip" role="status" hidden></p>
+<p id="error" class="error" role="alert" hidden></p>
+
+<main id="main-stage">
+  <div class="stage-grid">
+    <section class="col col-suggestions" aria-labelledby="heading-suggestions">
+      <div class="col-head">
+        <h2 id="heading-suggestions">Suggestions <small>&ge; <span id="threshold">0.60</span></small></h2>
+        <span class="kbd-group" aria-hidden="true"><kbd class="kbd-hint">&uarr;</kbd><kbd class="kbd-hint">&darr;</kbd></span>
+      </div>
+      <div id="suggestions" class="suggestions"></div>
+    </section>
+
+    <section class="col col-control" aria-labelledby="heading-preview">
+      <div class="col-head">
+        <h2 id="heading-preview">Selected verse</h2>
+      </div>
+
+      <form id="lookup-form" class="row lookup-form">
+        <label class="sr-only" for="lookup">Look up a verse</label>
+        <div class="input-wrap">
+          <svg class="icon input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="lookup" placeholder="Look up: John 3:16, Rom 8:28" autocomplete="off">
+        </div>
+        <button class="btn ghost" type="submit">Find</button>
+      </form>
+
+      <div id="preview" class="card preview empty">Select a suggestion or look up a verse.</div>
+
+      <div class="row preview-nav">
+        <button id="nudge-back" class="btn ghost" type="button" title="Previous verse">
+          <kbd class="kbd-hint" aria-hidden="true">&larr;</kbd>
+          <span>Prev</span>
+        </button>
+        <button id="nudge-fwd" class="btn ghost" type="button" title="Next verse">
+          <span>Next</span>
+          <kbd class="kbd-hint" aria-hidden="true">&rarr;</kbd>
+        </button>
+      </div>
+
+      <button id="send" class="btn live send-hero" type="button">
+        <span>Send live</span>
+        <kbd class="kbd" aria-hidden="true">Enter</kbd>
+      </button>
+
+      <div class="now-showing" aria-label="Now showing on screen">
+        <div class="now-showing-body">
+          <div class="now-showing-label">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span>Now showing</span>
+          </div>
+          <div id="live" class="card live-card empty" aria-live="polite" aria-atomic="true">Nothing showing</div>
+        </div>
+        <button id="clear" class="btn danger" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <span>Clear</span>
+          <kbd class="kbd-hint" aria-hidden="true">Esc</kbd>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <details class="activity-dock">
+    <summary class="dock-summary">
+      <span class="dock-title">
+        <svg class="icon icon-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        <span>Transcript, service log &amp; rehearse</span>
+      </span>
+      <span class="status-line" aria-label="System status">
+        <span id="chip-conn" class="chip bad">Disconnected</span>
+        <span id="chip-translation" class="chip">—</span>
+        <span id="chip-semantic" class="chip">Paraphrase</span>
+        <span id="chip-post" class="chip" hidden></span>
+      </span>
+    </summary>
+    <div class="dock-body">
+      <section class="dock-pane" aria-labelledby="heading-transcript">
+        <h3 id="heading-transcript" class="log-head">Live transcript</h3>
+        <div id="transcript" class="transcript"></div>
+        <form id="inject-form" class="row inject-form">
+          <label class="sr-only" for="inject">Rehearse what the preacher says</label>
+          <input id="inject" placeholder="Rehearse: type what the preacher says…" autocomplete="off">
+          <button class="btn ghost" type="submit">Feed</button>
+        </form>
+      </section>
+
+      <section class="dock-pane" aria-labelledby="heading-log">
+        <h3 id="heading-log" class="log-head">Service log</h3>
+        <div id="log" class="log"></div>
+      </section>
+    </div>
+  </details>
 </main>
+
+<dialog id="pp-dialog" class="pp-dialog" aria-labelledby="pp-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="pp-title">Connect ProPresenter</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">In ProPresenter, open <b>Settings → Network</b> and tick <b>Enable Network</b>. Then:</p>
+
+  <section class="pp-step">
+    <h3><span class="pp-num">1</span> Find ProPresenter</h3>
+    <div class="pp-row">
+      <label class="pp-radio"><input type="radio" name="pp-where" value="here" checked> This Mac</label>
+      <label class="pp-radio"><input type="radio" name="pp-where" value="other"> Another Mac</label>
+      <input id="pp-host" placeholder="IP address, e.g. 192.168.1.20" autocomplete="off" hidden>
+    </div>
+    <div class="pp-row">
+      <label for="pp-port" class="pp-label">Port</label>
+      <input id="pp-port" inputmode="numeric" placeholder="Find automatically" autocomplete="off">
+      <button id="pp-connect" class="btn ghost">Connect</button>
+    </div>
+    <div class="pp-row">
+      <label for="pp-password" class="pp-label">Password</label>
+      <input id="pp-password" type="password" placeholder="ProPresenter 6 only" autocomplete="off">
+    </div>
+    <p id="pp-connect-msg" class="pp-msg" role="status"></p>
+    <details id="pp6-help" class="pp-help">
+      <summary>Using ProPresenter 6? Do this once in ProPresenter 6:</summary>
+      <ol>
+        <li>In <b>Preferences → Network</b>, tick <b>Enable Network</b> and <b>Remote</b> (control), set a <b>control password</b>, and note the <b>port</b>.</li>
+        <li>Make a <b>Message</b> named <b>Scripture</b> with <code>${Verse}</code> and <code>${Reference}</code> in it, styled like your Bible slides.</li>
+        <li>Type that port and password above, then press Connect.</li>
+      </ol>
+    </details>
+  </section>
+
+  <section class="pp-step" id="pp-step2" hidden>
+    <h3><span class="pp-num">2</span> Choose how verses look</h3>
+    <p class="pp-help">Pick the theme your Bible slides use. The app makes a message called <b>Scripture</b> with it.</p>
+    <div class="pp-row">
+      <select id="pp-theme" aria-label="Verse look"></select>
+      <button id="pp-setup" class="btn ghost">Use this look</button>
+    </div>
+    <p id="pp-setup-msg" class="pp-msg" role="status"></p>
+  </section>
+
+  <section class="pp-step" id="pp-step3" hidden>
+    <h3><span class="pp-num">3</span> Test it</h3>
+    <div class="pp-row">
+      <button id="pp-test" class="btn live">Send test verse</button>
+      <span class="pp-help">John 3:16 shows on the screens for 8 seconds.</span>
+    </div>
+    <p id="pp-test-msg" class="pp-msg" role="status"></p>
+  </section>
+
+  <p class="pp-foot"><button id="pp-off" class="link-btn" type="button">Turn ProPresenter off</button></p>
+</dialog>
+<dialog id="test-dialog" class="pp-dialog" aria-labelledby="test-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="test-title">Test with a recording</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Plays a recording through Scripture at normal speed, as if it came from the desk: live transcript, suggestions, Send live, recording and the final transcript. It shows whether this Mac keeps up. Everything is marked <b>TEST</b>, so it is never mixed up with a real service.</p>
+  <section class="pp-step">
+    <div class="pp-row">
+      <label for="test-file" class="pp-label">Recording</label>
+      <input id="test-file" type="file" accept=".wav,.m4a,.mp3,.mp4,audio/*,video/mp4">
+    </div>
+    <div class="pp-row">
+      <button id="test-start" class="btn live" type="button">Start test</button>
+      <button id="test-stop" class="btn ghost" type="button" hidden>Stop test</button>
+    </div>
+    <p id="test-msg" class="pp-msg" role="status"></p>
+    <p id="test-progress" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="bg-dialog" class="pp-dialog bg-dialog" aria-labelledby="bg-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="bg-title">Display background</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">The picture behind the verses on the backup display (<b>/display</b>) on every screen. Clearing a verse never removes it. ProPresenter keeps its own look.</p>
+  <section class="pp-step">
+    <fieldset id="bg-list" class="bg-list">
+      <legend class="sr-only">Background</legend>
+      <!-- filled by operator.js, one per background:
+           <div class="bg-option" data-id="..." data-kind="builtin|own">
+             <label class="bg-choice"><input type="radio" name="bg-choice">
+               <span class="bg-swatch"></span> <span class="bg-name">Name</span> <small class="bg-credit"></small></label>
+             <button class="btn ghost bg-delete" type="button">Delete</button>  (own uploads only)
+           </div> -->
+    </fieldset>
+    <div class="bg-upload-box">
+      <label for="bg-file" class="bg-upload-label">Add your own picture</label>
+      <div class="pp-row bg-upload-row">
+        <input id="bg-file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+        <button id="bg-upload" class="btn live" type="button">Add picture</button>
+      </div>
+    </div>
+    <p id="bg-msg" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="sound-dialog" class="pp-dialog sound-dialog" aria-labelledby="sound-title">
+  <form method="dialog" class="pp-head">
+    <h2 id="sound-title">Sound input</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Choose the input the desk feed comes in on. Scripture remembers it. Press <b>Test sound</b> before the service: the bar should move when someone speaks.</p>
+  <section class="pp-step">
+    <fieldset id="sound-devices" class="sound-devices">
+      <legend class="sound-legend">Input</legend>
+      <!-- filled by operator.js: one <label class="sound-device-option"><input type="radio" name="sound-device"> name (channels)</label> per input -->
+    </fieldset>
+    <p id="sound-msg" class="pp-msg" role="status"></p>
+    <div class="sound-test-box">
+      <div class="pp-row sound-test-row">
+        <button id="sound-test" class="btn live" type="button">Test sound</button>
+        <div class="meter" title="Input level" aria-hidden="true"><div id="sound-meter"></div></div>
+      </div>
+      <p id="sound-result" class="pp-msg" role="status"></p>
+    </div>
+  </section>
+</dialog>
 <script src="/static/operator.js"></script>
 </body>
 </html>

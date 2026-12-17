@@ -17,15 +17,17 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
-      renderPost(m.post); renderSections(); renderDate();
+      renderPost(m.post); renderSections(); renderDate(); renderTest(); renderSound(m.sound);
       break;
+    case "background": if (bgDlg.open) loadBackgrounds(); break;  // another tab changed it
     case "sections": state.sections = m.sections; renderSections(); break;
     case "transcript": appendTranscript(m.text, m.t); break;
     case "suggestions":
       const keys = new Set(m.items.map((i) => i.key));
       state.suggestions = [...m.items, ...state.suggestions.filter((s) => !keys.has(s.key))].slice(0, 30);
-      renderSuggestions();
+      // select() re-renders the list, so render only once
       if (!selected || selected.confidence < m.items[0].confidence) select(m.items[0]);
+      else renderSuggestions();
       break;
     case "live": renderLive(m.live); break;
     case "lookup": if (m.item) select(m.item); else flash($("lookup")); break;
@@ -40,7 +42,16 @@ function handle(m) {
       break;
     }
     case "post": renderPost(m.post); break;
-    case "level": $("level").style.width = Math.min(100, m.rms * 1500) + "%"; break;
+    case "test": state.test = m.test; renderTest(); break;
+    case "level": {
+      const pct = Math.min(100, m.rms * 1500) + "%";
+      $("level").style.width = pct;
+      const bar = document.querySelector("#sound-status .sound-live-bar");
+      if (bar) bar.style.width = pct;
+      break;
+    }
+    case "sound": renderSound(m); break;
+    case "sound_test": renderSoundTest(m); break;
   }
 }
 
@@ -67,7 +78,7 @@ function renderSuggestions() {
   const box = $("suggestions");
   box.innerHTML = "";
   if (!state.suggestions.length) {
-    box.innerHTML = '<div class="card empty">Suggestions appear here as verses are detected.</div>';
+    box.innerHTML = `<div class="card empty">${state.listening ? "Listening… verses will appear here" : "Press Start listening to begin"}</div>`;
     return;
   }
   for (const s of state.suggestions) {
@@ -100,7 +111,7 @@ function select(s) {
 
 function renderLive(live) {
   const l = $("live");
-  if (!live) { l.className = "card live-card empty"; l.textContent = "Nothing on screen."; return; }
+  if (!live) { l.className = "card live-card empty"; l.textContent = "Nothing showing"; return; }
   l.className = "card live-card";
   l.innerHTML = `<div class="ref">${esc(live.reference)}${live.time ? ` <small class="when">at ${live.time}</small>` : ""}</div><div>${esc(live.text)}</div>`;
 }
@@ -152,6 +163,7 @@ function renderStatus(st) {
   if (!pp.enabled) { $("chip-pp").className = "chip"; $("chip-pp").textContent = "ProPresenter off"; }
   else setChip("chip-pp", pp.connected, pp.connected ? "ProPresenter" : "ProPresenter ✕");
   $("chip-pp").title = pp.error || "";
+  $("model-note").hidden = !st.model_note; $("model-note").textContent = st.model_note || "";
   $("error").hidden = !st.error; $("error").textContent = st.error || "";
 }
 
@@ -161,7 +173,7 @@ function renderPost(p) {
   c.hidden = false;
   if (p.state === "running") { c.className = "chip"; c.textContent = "Writing final transcript…";
     c.title = "Transcribing the whole recording. A few minutes per hour of audio."; }
-  else if (p.state === "done") { setChip("chip-post", true, "Final transcript ready"); c.title = ""; }
+  else if (p.state === "done") { setChip("chip-post", true, p.note ? "Final transcript ready (backup model)" : "Final transcript ready"); c.title = p.note || ""; }
   else { setChip("chip-post", false, "Final transcript failed"); c.title = p.error || ""; }
   $("final").hidden = p.state !== "done";
 }
@@ -201,6 +213,7 @@ function renderListening() {
   const b = $("listen");
   b.textContent = state.listening ? "Listening — stop" : "Start listening";
   b.classList.toggle("on", state.listening);
+  if (!state.suggestions.length) renderSuggestions();
 }
 
 function sendLive() { if (selected) send({ type:"send_live", item:selected }); }
@@ -231,6 +244,7 @@ $("inject-form").onsubmit = (e) => { e.preventDefault(); send({ type:"inject", t
 
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT") return;
+  if (document.querySelector("dialog[open]")) return;  // keys belong to the dialog
   if (e.key === "Enter") { e.preventDefault(); sendLive(); }
   else if (e.key === "Escape") send({ type:"clear" });
   else if (e.key === "ArrowRight") $("nudge-fwd").click();
@@ -240,6 +254,310 @@ document.addEventListener("keydown", (e) => {
     const n = state.suggestions[Math.max(0, Math.min(state.suggestions.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
     if (n) { e.preventDefault(); select(n); }
   }
+});
+
+document.addEventListener("click", (e) => {
+  const menu = $("export-menu");
+  if (!menu || !menu.open) return;
+  if (!menu.contains(e.target) || e.target.closest("a, #reset, #test-open, #sound-open, #bg-open")) menu.open = false;
+});
+
+(function initTheme() {
+  const btn = $("theme-toggle");
+  if (!btn) return;
+  const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  const current = () => {
+    const t = document.documentElement.getAttribute("data-theme");
+    if (t === "light" || t === "dark") return t;
+    return mq && mq.matches ? "dark" : "light";
+  };
+  const syncLabel = () => {
+    const dark = current() === "dark";
+    btn.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    btn.setAttribute("aria-pressed", String(dark));
+  };
+  btn.onclick = () => {
+    const next = current() === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("scripture-theme", next); } catch (e) {}
+    syncLabel();
+  };
+  if (mq && mq.addEventListener) mq.addEventListener("change", syncLabel);
+  syncLabel();
+})();
+
+// ---- Connect ProPresenter (Menu, or click the ProPresenter pill)
+const ppDlg = $("pp-dialog");
+const api = (path, body) => fetch(path, { method: body === undefined ? "GET" : "POST",
+  headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+}).then((r) => r.json());
+function ppMsg(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function ppThemes(themes, current) {
+  const sel = $("pp-theme"); sel.innerHTML = "";
+  for (const t of themes) {
+    const o = document.createElement("option"); o.value = t.uuid; o.textContent = t.name; o.dataset.index = t.index;
+    if (current && current.uuid === t.uuid) o.selected = true;
+    sel.append(o);
+  }
+  $("pp-step2").hidden = false;
+  if (!themes.length) ppMsg("pp-setup-msg", "ProPresenter didn't list any themes. Make one in the Theme Editor first.", "bad");
+}
+function ppVersion(v) {  // ProPresenter 6 has no theme picker and needs the once-only message
+  $("pp6-help").open = v === 6;
+  if (v === 6) $("pp-step2").hidden = true;
+}
+async function ppOpen() {
+  document.getElementById("export-menu").open = false;
+  const cfg = await api("/api/propresenter").catch(() => ({}));
+  const here = !cfg.host || cfg.host === "127.0.0.1";
+  document.querySelector(`input[name=pp-where][value=${here ? "here" : "other"}]`).checked = true;
+  $("pp-host").hidden = here; $("pp-host").value = here ? "" : cfg.host;
+  $("pp-port").value = cfg.port || "";
+  $("pp-password").value = "";  // never sent back to the browser
+  $("pp-password").placeholder = cfg.password_set ? "Saved (leave empty to keep it)" : "ProPresenter 6 only";
+  ppVersion(cfg.version);
+  ["pp-connect-msg", "pp-setup-msg", "pp-test-msg"].forEach((id) => ppMsg(id, ""));
+  $("pp-step2").hidden = $("pp-step3").hidden = !cfg.connected;
+  ppVersion(cfg.version);
+  ppDlg.showModal();
+  if (cfg.connected) ppConnect();
+}
+async function ppConnect() {
+  const other = document.querySelector("input[name=pp-where]:checked").value === "other";
+  const host = other ? $("pp-host").value.trim() : "127.0.0.1";
+  if (other && !host) { ppMsg("pp-connect-msg", "Type the other Mac's IP address (ProPresenter shows it in Settings → Network).", "bad"); return; }
+  const port = parseInt($("pp-port").value, 10) || null;
+  ppMsg("pp-connect-msg", "Looking for ProPresenter…");
+  const r = await api("/api/propresenter/connect", { host, port, password: $("pp-password").value }).catch(() => ({ error: "The app didn't answer." }));
+  if (!r.connected) {
+    ppMsg("pp-connect-msg", r.error, "bad"); $("pp-step2").hidden = $("pp-step3").hidden = true;
+    if ($("pp-password").value) $("pp6-help").open = true;  // they're on ProPresenter 6: show the steps
+    return;
+  }
+  $("pp-port").value = r.port;
+  ppVersion(r.version);
+  if (r.version === 6) {
+    ppMsg("pp-connect-msg", `Connected to ProPresenter 6 on port ${r.port}. Found the “${r.message.title}” message.`, "ok");
+    $("pp-step3").hidden = false;
+    return;
+  }
+  ppMsg("pp-connect-msg", `Connected to ${r.name || "ProPresenter"} on port ${r.port}.`, "ok");
+  ppThemes(r.themes || [], r.theme);
+  $("pp-step3").hidden = !r.theme;
+}
+async function ppSetup() {
+  const o = $("pp-theme").selectedOptions[0]; if (!o) return;
+  ppMsg("pp-setup-msg", "Setting up the Scripture message…");
+  const r = await api("/api/propresenter/setup", { uuid: o.value, name: o.textContent, index: +o.dataset.index || 0 });
+  if (!r.ok) { ppMsg("pp-setup-msg", r.error, "bad"); return; }
+  ppMsg("pp-setup-msg", (r.result === "created" ? "Scripture message created" : "Scripture message updated")
+    + ` with “${o.textContent}”.` + (r.warnings.length ? " " + r.warnings.join(" ") : ""), r.warnings.length ? "warn" : "ok");
+  $("pp-step3").hidden = false;
+}
+async function ppTest() {
+  ppMsg("pp-test-msg", "Sending…");
+  const r = await api("/api/propresenter/test", {});
+  if (!r.ok) { ppMsg("pp-test-msg", r.error, "bad"); return; }
+  ppMsg("pp-test-msg", "Sent. Check the screens: John 3:16 should be showing." + (r.warnings.length ? " " + r.warnings.join(" ") : ""), r.warnings.length ? "warn" : "ok");
+}
+$("pp-open").onclick = ppOpen;
+$("chip-pp").onclick = ppOpen;
+$("chip-pp").style.cursor = "pointer";
+$("chip-pp").tabIndex = 0;
+$("chip-pp").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ppOpen(); } };
+document.querySelectorAll("input[name=pp-where]").forEach((r) => (r.onchange = () => {
+  $("pp-host").hidden = r.value === "here" ? r.checked : !r.checked; if (!$("pp-host").hidden) $("pp-host").focus();
+}));
+$("pp-connect").onclick = ppConnect;
+$("pp-setup").onclick = ppSetup;
+$("pp-test").onclick = ppTest;
+$("quit").onclick = async () => {
+  document.getElementById("export-menu").open = false;
+  if (!confirm("Quit Scripture? Open it again from the Scripture icon.")) return;
+  const r = await api("/api/quit", {}).catch(() => ({ ok: true }));
+  if (!r.ok) { alert(r.error); return; }
+  document.body.innerHTML = '<p style="font:16px/1.5 var(--font-sans);padding:48px;text-align:center">'
+    + "Scripture has closed. You can close this window.</p>";
+};
+$("pp-off").onclick = async () => { await api("/api/propresenter/disconnect", {}); ppDlg.close(); };
+
+// ---- Test with a recording (Menu): plays a file through the live pipeline at real speed
+const testDlg = $("test-dialog");
+const minSec = (s) => `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+function testText(t) {
+  if (!t) return "";
+  if (t.error && !t.playing) return `TEST stopped: ${t.error}`;
+  const keeping = t.skipped >= 1 ? `live skipped ${Math.round(t.skipped)} s of audio${t.behind ? " (still behind)" : ""}` : "live is keeping up";
+  if (t.playing) return t.duration
+    ? `TEST: playing ${fmt(t.position)} of ${fmt(t.duration)}. ${keeping[0].toUpperCase() + keeping.slice(1)}.`
+    : "TEST: getting the recording ready…";
+  if (t.final_seconds != null)
+    return `TEST finished (${fmt(t.position)} played, ${keeping}). The final transcript took ${minSec(t.final_seconds)} after Stop`
+      + `${t.final_model ? " with " + t.final_model : ""}. A timing summary is saved with the transcripts.`;
+  return `TEST stopped at ${fmt(t.position)} (${keeping}). Making the final transcript… the clock runs until it says ready.`;
+}
+function renderTest() {
+  const t = state.test, text = testText(t);
+  $("test-banner").hidden = !text; $("test-banner").textContent = text;
+  $("test-progress").textContent = text;
+  $("test-start").disabled = !!(t && t.playing);
+  $("test-stop").hidden = !(t && t.playing);
+}
+function testMsg(text, kind) { const el = $("test-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+$("test-open").onclick = () => { $("export-menu").open = false; testMsg(""); renderTest(); testDlg.showModal(); };
+$("test-stop").onclick = () => send({ type: "stop" });
+$("test-start").onclick = async () => {
+  const file = $("test-file").files[0];
+  if (!file) { testMsg("Choose a recording first (.wav, .m4a, .mp3 or .mp4).", "bad"); return; }
+  const real = state.started_at && !(state.date || "").startsWith("TEST") && (state.log.length || state.transcript);
+  if (real && !confirm("This clears the current service from the screen (its files stay saved). Start the test?")) return;
+  $("test-start").disabled = true;
+  testMsg("Copying the recording… a long one takes a moment.");
+  const r = await fetch("/api/test/start", { method: "POST", body: file,
+    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" },
+  }).then((x) => x.json()).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  $("test-start").disabled = false;
+  if (!r.ok) { testMsg(r.error, "bad"); return; }
+  testMsg("Test started. It plays at normal speed; press Stop test to end it early.", "ok");
+};
+
+// ---- Menu > Display background… (app/backgrounds.py; /api/backgrounds)
+// GET list -> {chosen, backgrounds:[{id,name,kind,css,url,darken,credit,licence,chosen,deletable}]}
+const bgDlg = $("bg-dialog");
+function bgMsg(text, kind) { const el = $("bg-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function renderBackgrounds(r) {
+  const box = $("bg-list");
+  box.querySelectorAll(".bg-option").forEach((n) => n.remove());
+  r.backgrounds.forEach((b) => {
+    const row = document.createElement("div");
+    row.className = "bg-option"; row.dataset.id = b.id; row.dataset.kind = b.kind;
+    const label = document.createElement("label"); label.className = "bg-choice";
+    const radio = document.createElement("input");
+    radio.type = "radio"; radio.name = "bg-choice"; radio.checked = b.chosen;
+    radio.onchange = () => chooseBackground(b.id);
+    const sw = document.createElement("span"); sw.className = "bg-swatch";
+    sw.style.background = b.url ? "center / cover url(" + JSON.stringify(b.url) + ")" : (b.css || "#000");
+    sw.style.setProperty("--darken", String(b.darken || 0));
+    const name = document.createElement("span"); name.className = "bg-name"; name.textContent = b.name;
+    label.append(radio, sw, name);
+    const shortCredit = (b.credit || "").replace(/\s*·\s*https?:\/\/\S+/g, "").trim();
+    const displayCredit = [shortCredit, b.licence].filter(Boolean).join(" · ");
+    const fullCredit = [b.credit, b.licence].filter(Boolean).join(" · ");
+    if (displayCredit) {
+      const c = document.createElement("small"); c.className = "bg-credit";
+      c.textContent = displayCredit; c.title = fullCredit; label.append(c);
+    }
+    row.append(label);
+    if (b.deletable) {
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "btn ghost bg-delete"; del.textContent = "Delete";
+      del.setAttribute("aria-label", "Delete " + b.name);
+      del.onclick = () => deleteBackground(b);
+      row.append(del);
+    }
+    box.append(row);
+  });
+}
+async function bgCall(url, opts) {
+  return fetch(url, opts).then((x) => x.json()).catch(() => ({ ok: false, error: "The app didn't answer." }));
+}
+async function loadBackgrounds() { renderBackgrounds(await bgCall("/api/backgrounds")); }
+async function chooseBackground(id) {
+  const r = await bgCall("/api/backgrounds/chosen", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
+  if (!r.ok) { bgMsg(r.error, "bad"); loadBackgrounds(); return; }
+  bgMsg("Changed. Every display now shows it.", "ok"); renderBackgrounds(r);
+}
+async function deleteBackground(b) {
+  if (!confirm("Delete “" + b.name + "”?")) return;
+  const r = await bgCall("/api/backgrounds/" + encodeURIComponent(b.id), { method: "DELETE" });
+  if (!r.ok) { bgMsg(r.error, "bad"); return; }
+  bgMsg("Deleted.", "ok"); renderBackgrounds(r);
+}
+$("bg-upload").onclick = async () => {
+  const file = $("bg-file").files[0];
+  if (!file) { bgMsg("Choose a JPG, PNG or WebP picture first.", "bad"); return; }
+  $("bg-upload").disabled = true; bgMsg("Adding…");
+  const r = await bgCall("/api/backgrounds", { method: "POST", body: file,
+    headers: { "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" } });
+  $("bg-upload").disabled = false;
+  if (!r.ok) { bgMsg(r.error, "bad"); return; }
+  $("bg-file").value = "";
+  bgMsg("Added. Tick it to use it.", "ok"); loadBackgrounds();
+};
+$("bg-open").onclick = () => { $("export-menu").open = false; bgMsg(""); loadBackgrounds(); bgDlg.showModal(); };
+
+// ---- Sound status line + Menu > Sound input (the sound message: see app/sound.py, Hub.sound_info)
+const SOUND_LABEL = { idle: "Not listening", starting: "Starting…", receiving: "Sound OK",
+                      silent: "No sound", error: "Input problem" };
+let soundNow = null;
+function renderSound(s) {
+  if (!s) return;
+  soundNow = s;
+  const box = $("sound-status");
+  box.dataset.state = s.state;
+  box.setAttribute("aria-live", s.state === "error" ? "assertive" : "polite");
+  $("sound-state").textContent = SOUND_LABEL[s.state] || s.state;
+  const dev = $("sound-device");
+  dev.textContent = s.device || "";
+  dev.title = s.device || "";
+  $("sound-message").textContent = s.message || "";
+  const bar = box.querySelector(".sound-live-bar");
+  if (bar) bar.style.width = s.state === "receiving" ? Math.min(100, (s.rms || 0) * 1500) + "%" : "0%";
+  if (!soundDlg.open) return;
+  soundBusy();
+}
+const soundDlg = $("sound-dialog");
+let soundTestRunning = false;
+function soundMsg(id, text, kind) { const el = $(id); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function soundBusy() {
+  const listening = !!state.listening || (soundNow && soundNow.state !== "idle" && soundNow.state !== "error");
+  $("sound-test").disabled = listening || soundTestRunning;
+  document.querySelectorAll("input[name=sound-device]").forEach((r) => (r.disabled = listening));
+  if (listening) soundMsg("sound-msg", "Press Stop to change the input or test the sound.", "warn");
+}
+async function loadSoundDevices() {
+  const r = await api("/api/devices").catch(() => null);
+  const box = $("sound-devices");
+  box.querySelectorAll("label").forEach((n) => n.remove());
+  if (!r) { soundMsg("sound-msg", "The app didn't answer.", "bad"); return; }
+  const options = [{ name: "", label: `Mac's default input${r.default ? " (" + r.default + ")" : ""}`, current: !r.saved }]
+    .concat(r.devices.map((d) => ({ name: d.name, label: `${d.name} (${d.channels} ch)`, current: !!r.saved && d.name === r.saved })));
+  for (const o of options) {
+    const label = document.createElement("label");
+    label.className = "sound-device-option";
+    const radio = document.createElement("input");
+    radio.type = "radio"; radio.name = "sound-device"; radio.value = o.name; radio.checked = o.current;
+    radio.onchange = () => chooseSound(o.name);
+    label.append(radio, " " + o.label);
+    box.appendChild(label);
+  }
+  soundMsg("sound-msg", r.message, r.message ? "warn" : "");
+  soundBusy();
+}
+async function chooseSound(name) {
+  const r = await api("/api/audio/device", { name: name || null }).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  if (!r.ok) { soundMsg("sound-msg", r.error, "bad"); loadSoundDevices(); return; }
+  soundMsg("sound-msg", name ? `Using ${name}.` : "Using the Mac's default input.", "ok");
+}
+function renderSoundTest(m) {
+  $("sound-meter").style.width = Math.min(100, m.rms * 1500) + "%";
+  if (!m.done) { soundTestRunning = true; soundMsg("sound-result", `Listening… ${Math.ceil(m.seconds_left)} s. Speak, or play something from the desk.`); return; }
+  soundTestRunning = false;
+  soundMsg("sound-result", m.message, m.error ? "bad" : m.heard ? "ok" : "warn");
+  soundBusy();
+}
+$("sound-open").onclick = () => {
+  $("export-menu").open = false; soundMsg("sound-result", ""); $("sound-meter").style.width = "0";
+  soundDlg.showModal(); loadSoundDevices();
+};
+$("sound-test").onclick = async () => {
+  soundMsg("sound-result", "Starting…");
+  const r = await api("/api/audio/test", {}).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  if (!r.ok) { soundMsg("sound-result", r.error, "bad"); return; }
+  soundTestRunning = true; soundBusy();
+};
+soundDlg.addEventListener("close", () => {
+  if (soundTestRunning) { soundTestRunning = false; api("/api/audio/test/stop", {}); }
 });
 
 renderSuggestions();

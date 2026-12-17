@@ -38,3 +38,5 @@ data/*.faiss
 data/*.npy
 recordings/
 data/logs/
+data/test/
+data/propresenter.json

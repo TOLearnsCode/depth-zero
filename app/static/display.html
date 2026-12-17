@@ -5,18 +5,92 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Scripture — Display</title>
 <style>
-  html, body { margin:0; height:100%; background:#000; color:#fff; overflow:hidden; cursor:none; }
-  #stage { position:absolute; inset:6vh 7vw; display:flex; flex-direction:column; justify-content:center;
-           opacity:0; transition:opacity .45s ease; }
-  #stage.show { opacity:1; }
-  #text { font-family: Georgia, "Times New Roman", serif; line-height:1.3; text-align:center;
-          text-shadow:0 2px 12px rgba(0,0,0,.6); }
-  #ref { margin-top:3vh; text-align:center; font:600 3.6vh/1 -apple-system, "Segoe UI", sans-serif;
-         letter-spacing:.04em; color:#d8c690; }
-  #hint { position:fixed; bottom:12px; right:16px; color:#333; font:12px sans-serif; }
+  :root {
+    --bg: #1a0606;
+    --fg: #fbf8f3;
+    --ref: #f1dcae;
+    --ref-rule: rgba(241, 220, 174, 0.5);
+    --hint: rgba(255, 255, 255, 0.35);
+    --font-verse: Georgia, "Iowan Old Style", "Palatino Linotype", "Times New Roman", serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg) center / cover no-repeat;
+    color: var(--fg);
+    overflow: hidden;
+    cursor: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  #stage {
+    position: absolute;
+    inset: 7vh 8vw;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    opacity: 0;
+    transition: opacity 0.45s ease;
+  }
+  /* Background: its own layers, painted by display.js from the "background" message.
+     Clearing a verse only fades #stage, so the background is always there.
+     #bg = the picture or gradient, #bg-shade = the black overlay (opacity set from "darken"). */
+  #bg, #bg-shade { position: fixed; inset: 0; z-index: 0; }
+  #bg { background: var(--bg) center / cover no-repeat; }
+  #bg-shade { background: #000; opacity: 0; pointer-events: none; transition: opacity 0.45s ease; }
+  #stage, #hint { z-index: 1; }
+  #stage.show { opacity: 1; }
+  #text {
+    font-family: var(--font-verse);
+    line-height: 1.38;
+    text-align: center;
+    text-wrap: balance;
+    font-kerning: normal;
+    max-width: 100%;
+    text-shadow: 0 2px 12px rgba(0, 0, 0, 0.72), 0 4px 28px rgba(0, 0, 0, 0.5);
+  }
+  #ref {
+    margin-top: 3vh;
+    padding-top: 2.2vh;
+    position: relative;
+    text-align: center;
+    font-family: var(--font-ui);
+    font-weight: 600;
+    font-size: clamp(18px, 3.4vh, 44px);
+    line-height: 1.1;
+    letter-spacing: 0.06em;
+    color: var(--ref);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+  }
+  #ref:not(:empty)::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 48px;
+    height: 1px;
+    background: var(--ref-rule);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  }
+  #hint {
+    position: fixed;
+    bottom: 14px;
+    right: 18px;
+    color: var(--hint);
+    font: 12px/1 var(--font-ui);
+    letter-spacing: 0.02em;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #stage, #bg-shade { transition: none; }
+  }
 </style>
 </head>
 <body>
+<div id="bg" aria-hidden="true"></div>
+<div id="bg-shade" aria-hidden="true"></div>
 <div id="stage"><div id="text"></div><div id="ref"></div></div>
 <div id="hint">Double-click for full screen</div>
 <script>
@@ -47,9 +121,26 @@ function show(m) {
 }
 function clear() { stage.classList.remove("show"); }
 
+// Background (chosen in the operator panel; every open display changes together).
+// m = {type:"background", id, name, css|null, url|null, darken 0..0.9}
+const bgEl = document.getElementById("bg"), shadeEl = document.getElementById("bg-shade");
+function setBackground(m) {
+  if (m.url) {
+    bgEl.style.background = "var(--bg) url(" + JSON.stringify(m.url) + ") center / cover no-repeat";
+  } else {
+    bgEl.style.background = m.css || "var(--bg)";
+  }
+  shadeEl.style.opacity = String(m.darken || 0);
+}
+
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/display`);
-  ws.onmessage = (e) => { const m = JSON.parse(e.data); m.type === "live" ? show(m) : m.type === "clear" && clear(); };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "live") show(m);
+    else if (m.type === "clear") clear();  // verse only: never touches the background
+    else if (m.type === "background") setBackground(m);
+  };
   ws.onclose = () => setTimeout(connect, 1500);
   setInterval(() => ws.readyState === 1 && ws.send("ping"), 20000);
 }

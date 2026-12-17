@@ -1,0 +1,60 @@
+{
+  "backgrounds": [
+    {
+      "id": "evening-clouds",
+      "name": "Evening clouds",
+      "file": "evening-clouds.jpg",
+      "darken": 0.42,
+      "credit": "Unsplash · https://images.unsplash.com/photo-1763449448517-0d7d2f10339c",
+      "licence": "Unsplash License"
+    },
+    {
+      "id": "deep-red",
+      "name": "Deep red glow",
+      "css": "radial-gradient(ellipse at 50% 40%, #5a1212 0%, #2a0808 55%, #120303 100%)",
+      "darken": 0.1,
+      "credit": "Built in",
+      "licence": "Own work"
+    },
+    {
+      "id": "midnight-waves",
+      "name": "Midnight abstract",
+      "file": "midnight-waves.jpg",
+      "darken": 0.22,
+      "credit": "Unsplash · https://images.unsplash.com/photo-1695569292033-95db9ad99cf8",
+      "licence": "Unsplash License"
+    },
+    {
+      "id": "crimson-waves",
+      "name": "Crimson waves",
+      "file": "waves.jpg",
+      "darken": 0.28,
+      "credit": "Built in",
+      "licence": "Own work"
+    },
+    {
+      "id": "dark-lines",
+      "name": "Dark lines",
+      "file": "dark-lines.jpg",
+      "darken": 0.45,
+      "credit": "Adrien Olichon · https://www.pexels.com/photo/2387532/",
+      "licence": "Pexels License"
+    },
+    {
+      "id": "red-silk",
+      "name": "Red silk",
+      "file": "red-silk.jpg",
+      "darken": 0.1,
+      "credit": "Steve · https://www.pexels.com/photo/26628058/",
+      "licence": "Pexels License"
+    },
+    {
+      "id": "midnight-dots",
+      "name": "Midnight dots",
+      "file": "midnight-dots.jpg",
+      "darken": 0.6,
+      "credit": "Tim Mossholder · https://www.pexels.com/photo/3612932/",
+      "licence": "Pexels License"
+    }
+  ]
+}

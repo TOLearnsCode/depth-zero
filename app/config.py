@@ -11,6 +11,15 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 
 
+def model_chain(primary: str, fallbacks: list[str]) -> list[str]:
+    """`primary` first, then the fallbacks in order, without repeats."""
+    out: list[str] = []
+    for m in [primary, *fallbacks]:
+        if m not in out:
+            out.append(m)
+    return out
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="SCRIPTURE_", env_file=".env", extra="ignore")
 
@@ -19,6 +28,7 @@ class Settings(BaseSettings):
     index_path: Path = DATA / "verses.faiss"
     translation: str = "KJV"
     log_dir: Path = DATA / "logs"  # one JSON service log per session
+    test_dir: Path = DATA / "test"  # the recording picked for 'Test with a recording' (one at a time)
     # one tidy folder per service ("Transcriptions - Sunday 13 December 2026"),
     # refreshed after Stop and on every download
     export_dir: Path = Path.home() / "Documents" / "Service Transcriptions"
@@ -29,8 +39,16 @@ class Settings(BaseSettings):
     window_seconds: float = 6.0
     hop_seconds: float = 1.5
     silence_rms: float = 0.004  # windows quieter than this are skipped
+    silence_warn_seconds: float = 20.0  # no sound this long while listening -> "No sound" warning
+    sound_test_seconds: float = 5.0  # Menu > Sound input > Test sound listens this long
+    audio_config_path: Path = DATA / "audio.json"  # the input chosen in the panel (by name)
     record_audio: bool = True  # save the feed to data/logs/<start>.wav
     post_transcribe: bool = True  # after Stop, whole-recording transcript into <start>.final.*
+    # Intel (faster-whisper): transcribe the recording in ~5 minute chunks DURING the service,
+    # at low priority and only while live keeps up, so after Stop just the tail is left.
+    background_transcribe: bool = True
+    background_chunk_seconds: float = 300.0
+    background_search_seconds: float = 30.0  # look this far either side of a cut for a pause
 
     # --- speech to text ---
     # "mlx" (Apple Silicon, fastest), "faster" (faster-whisper: Intel Macs, Windows,
@@ -44,6 +62,12 @@ class Settings(BaseSettings):
     whisper_model: str | None = None
     final_model: str | None = None
     whisper_language: str = "en"
+    # Backup models (faster-whisper names), tried in order when a model fails to load, download
+    # or runs out of memory; nothing to switch on. The chain is the model above (a custom one
+    # first) followed by these. After service / background: large-v3-turbo -> distil-large-v3
+    # -> small.en. Live: small.en -> base.en. Pre-downloaded by the installer.
+    live_fallback_models: list[str] = ["base.en"]
+    final_fallback_models: list[str] = ["distil-large-v3", "small.en"]
     # CPU threads for faster-whisper; 0 = half the cores, leaving the rest for OBS etc.
     cpu_threads: int = 0
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
@@ -56,7 +80,6 @@ class Settings(BaseSettings):
     )
 
     # --- detection ---
-    transcript_context_seconds: float = 30.0
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     semantic_enabled: bool = True
     semantic_top_k: int = 5
@@ -76,6 +99,12 @@ class Settings(BaseSettings):
     propresenter_message_id: str = "Scripture"  # message name, UUID or index
     propresenter_text_token: str = "Text"
     propresenter_reference_token: str = "Reference"
+    # /display backgrounds (app/backgrounds.py): own uploads, the chosen one, upload size cap
+    backgrounds_dir: Path = DATA / "backgrounds"
+    display_config_path: Path = DATA / "display.json"
+    background_max_bytes: int = 25 * 1024 * 1024
+    # Saved by Menu > Connect ProPresenter (host, port, theme); overrides the values above.
+    propresenter_config_path: Path = DATA / "propresenter.json"
 
 
 settings = Settings()

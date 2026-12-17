@@ -15,6 +15,26 @@ def _export_dir(tmp_path, monkeypatch):
     """Never write service folders into the real ~/Documents from tests."""
     from app.config import settings
     monkeypatch.setattr(settings, "export_dir", tmp_path / "exports")
+    monkeypatch.setattr(settings, "test_dir", tmp_path / "test-recordings")
+    # ...nor save a ProPresenter connection into the real data/ folder.
+    monkeypatch.setattr(settings, "propresenter_config_path", tmp_path / "propresenter.json")
+    monkeypatch.setattr(settings, "backgrounds_dir", tmp_path / "backgrounds")
+    monkeypatch.setattr(settings, "display_config_path", tmp_path / "display.json")
+    monkeypatch.setattr(settings, "audio_config_path", tmp_path / "audio.json")
+    # The TestClient counts as this Mac (tests of other devices override it).
+    from app import server
+    monkeypatch.setattr(server, "_local", lambda conn: True)
+
+
+@pytest.fixture(autouse=True)
+def fake_sd(monkeypatch):
+    """Never open the real sound hardware in tests: a fake sounddevice with a built-in mic and
+    a desk interface. Tests change `fake_sd.devices` / `.level` / `.open_error`."""
+    from app import audio
+    from .fake_sd import FakeSD
+    fake = FakeSD()
+    monkeypatch.setattr(audio, "_sd", lambda: fake)
+    return fake
 
 
 @pytest.fixture(scope="session")

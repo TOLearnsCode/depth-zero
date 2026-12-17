@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -26,6 +27,7 @@ def test_pages(client):
 def test_inject_and_send_live(client):
     with client.websocket_connect("/ws/operator") as op, client.websocket_connect("/ws/display") as disp:
         assert op.receive_json()["type"] == "state"
+        assert disp.receive_json()["type"] == "background"  # a display is told its background first
         r = client.post("/api/inject", json={"text": "turn to Romans 8:28"})
         item = r.json()["new_suggestions"][0]
         assert item["reference"] == "Romans 8:28"
@@ -92,8 +94,70 @@ def test_every_display_gets_the_verse(client):
             client.websocket_connect("/ws/display") as d1, \
             client.websocket_connect("/ws/display") as d2:
         op.receive_json()
+        assert d1.receive_json()["type"] == d2.receive_json()["type"] == "background"
         item = client.post("/api/inject", json={"text": "turn to John 3:16"}).json()["new_suggestions"][0]
         op.send_json({"type": "send_live", "item": item})
         assert d1.receive_json()["reference"] == d2.receive_json()["reference"] == "John 3:16"
         with client.websocket_connect("/ws/display") as late:  # a Mac that joins later
+            assert late.receive_json()["type"] == "background"
             assert late.receive_json()["reference"] == "John 3:16"
+
+
+def test_connect_propresenter_flow(client, monkeypatch):
+    """Menu > Connect ProPresenter: find it, pick a theme, create the message, test verse."""
+    import httpx
+
+    from app.config import settings
+    from tests.test_propresenter import FakePro
+
+    fake = FakePro(port=50000, look_messages=False)
+    monkeypatch.setattr(server, "pp_transport", httpx.MockTransport(fake))
+    monkeypatch.setattr(server.hub, "propresenter", None)
+
+    r = client.post("/api/propresenter/connect", json={"host": "127.0.0.1"}).json()
+    assert r["connected"] and r["port"] == 50000
+    assert [t["name"] for t in r["themes"]] == ["Bible", "Sermon"]
+    assert server.hub.status["propresenter"]["connected"] is True
+
+    r = client.post("/api/propresenter/setup", json={"uuid": "t-bible", "name": "Bible"}).json()
+    assert r["ok"] and r["result"] == "created"
+    assert any("Messages" in w for w in r["warnings"])  # the Look hides Messages
+
+    r = client.post("/api/propresenter/test").json()
+    assert r["ok"]
+    trigger = [c for c in fake.calls if c[1].endswith("/trigger")][-1]
+    assert trigger[1] == "/v1/message/Scripture/trigger"
+    assert {"name": "Reference", "text": {"text": "John 3:16"}} in trigger[2]
+
+    saved = json.loads(settings.propresenter_config_path.read_text())
+    assert saved["port"] == 50000 and saved["theme"]["name"] == "Bible"
+    assert client.get("/api/propresenter").json()["theme"]["name"] == "Bible"
+
+    client.post("/api/propresenter/disconnect")
+    assert not settings.propresenter_config_path.exists()
+    assert server.hub.propresenter is None
+
+
+def test_connect_propresenter_not_found(client, monkeypatch):
+    import httpx
+
+    from tests.test_propresenter import FakePro
+
+    monkeypatch.setattr(server, "pp_transport", httpx.MockTransport(FakePro(port=9)))
+    r = client.post("/api/propresenter/connect", json={"host": "127.0.0.1"}).json()
+    assert r["connected"] is False and "Enable Network" in r["error"]
+
+
+def test_quit_refuses_while_busy(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(server, "quit_server", lambda: calls.append("quit"))
+    monkeypatch.setattr(server.hub, "listening", True)
+    r = client.post("/api/quit").json()
+    assert r["ok"] is False and "Stop" in r["error"]
+    monkeypatch.setattr(server.hub, "listening", False)
+    monkeypatch.setattr(server.hub, "post", {**server.hub.post, "state": "running"})
+    assert "transcript" in client.post("/api/quit").json()["error"]
+    monkeypatch.setattr(server.hub, "post", {**server.hub.post, "state": "done"})
+    assert client.post("/api/quit").json()["ok"] is True
+    time.sleep(0.5)
+    assert calls == ["quit"]

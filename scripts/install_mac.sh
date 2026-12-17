@@ -5,8 +5,10 @@
 #   Intel, macOS 10.15 or later faster-whisper
 #   Intel, macOS 10.12-10.14    faster-whisper without the silence filter
 #   older                       not supported (too slow for speech recognition anyway)
-# Needs Python 3.10+ from python.org (3.11 installer: macOS 10.9 and later).
-# Usage:  bash scripts/install_mac.sh
+# Python: uses uv (downloaded here) to fetch Python 3.11 and install everything fast;
+# falls back to a Python 3.10+ already on the Mac (python.org) if uv can't run.
+# Usage:  curl -fsSL https://raw.githubusercontent.com/tolearnscode/depth-zero/main/install.sh | bash
+#         or double-click "Install Scripture.command", or: bash scripts/install_mac.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,18 +17,6 @@ IFS=. read -r major minor _ <<< "$ver"
 minor=${minor:-0}
 arch=$(uname -m)
 echo "This Mac: macOS $ver, $arch"
-
-PY=""
-for p in python3.12 python3.11 python3.10 python3; do
-  if command -v "$p" >/dev/null && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
-    PY=$p; break
-  fi
-done
-if [ -z "$PY" ]; then
-  echo "Python 3.10 or newer is needed. Install Python 3.11 from https://www.python.org/downloads/macos/"
-  echo "(the 'macOS 64-bit universal2 installer'), then run this again."
-  exit 1
-fi
 
 if [ "$arch" = "arm64" ] && [ "$major" -lt 13 ]; then
   echo "This M-chip Mac has macOS $ver; the speech engine (MLX) needs macOS 13 Ventura or later."
@@ -43,12 +33,39 @@ else
   echo "If this Mac can be updated: Apple menu > System Preferences > Software Update."
   exit 1
 fi
-echo "Installing: $kind (using $PY)"
+echo "Installing: $kind"
 
-"$PY" -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
+# uv: one small download that brings its own Python and installs packages much faster
+UV=$(command -v uv || echo "$HOME/.local/bin/uv")
+if [ ! -x "$UV" ]; then
+  echo "Getting uv (installs Python and the parts) ..."
+  curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null 2>&1 || true
+fi
+[ -x "$UV" ] || UV=""
+if [ ! -x .venv/bin/python ]; then
+  if [ -z "$UV" ] || ! "$UV" venv --seed --python 3.11 .venv; then
+    UV=""
+    PY=""
+    for p in python3.12 python3.11 python3.10 python3; do
+      if command -v "$p" >/dev/null && "$p" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+        PY=$p; break
+      fi
+    done
+    if [ -z "$PY" ]; then
+      echo "Python 3.10 or newer is needed. Install Python 3.11 from https://www.python.org/downloads/macos/"
+      echo "(the 'macOS 64-bit universal2 installer'), then run this again."
+      exit 1
+    fi
+    "$PY" -m venv .venv
+  fi
+fi
 # ready-made builds only: an old Mac has no compiler, so never try to build from source
-PIP=(.venv/bin/python -m pip install --only-binary=:all:)
+if [ -n "$UV" ]; then
+  PIP=("$UV" pip install --python .venv/bin/python --only-binary :all:)
+else
+  .venv/bin/python -m pip install --upgrade pip
+  PIP=(.venv/bin/python -m pip install --only-binary=:all:)
+fi
 case $kind in
   mlx)       "${PIP[@]}" -r requirements-mac.txt ;;
   intel)     "${PIP[@]}" -r requirements-intel.txt ;;
@@ -60,7 +77,28 @@ esac
 if [ "$kind" = mlx ] && [ ! -f data/verses.faiss ]; then
   .venv/bin/python scripts/build_index.py
 fi
+
+# Backup speech models, so a Sunday never needs internet to fall back. Slow on a slow
+# connection, so say so; a failed download only warns (the app downloads it when needed).
+echo "Downloading the speech models (a few GB the first time; this can take a while) ..."
+.venv/bin/python scripts/download_models.py "$kind" ||
+  echo "Some speech models could not be downloaded; Scripture will fetch them when needed."
+
+# The Scripture app icon: double-click to start (no Terminal needed after this).
+ask() {  # ask "question" -> 0 for yes; "no" when nobody is there to answer
+  local a=""
+  [ -t 0 ] && read -r -p "$1 [y/N] " a
+  [[ "$a" =~ ^[Yy] ]]
+}
+ask_yes() {  # same, but Return means yes
+  local a="y"
+  [ -t 0 ] && read -r -p "$1 [Y/n] " a
+  [[ ! "$a" =~ ^[Nn] ]]
+}
+opts=()
+ask_yes "Put Scripture in the Dock?" && opts+=(--dock)
+ask "Open Scripture automatically when this Mac logs in?" && opts+=(--login)
+bash scripts/make_app.sh ${opts[@]+"${opts[@]}"}
 echo
-echo "Done. Start it with:"
-echo "  .venv/bin/uvicorn app.server:app --host 0.0.0.0 --port 8000"
-echo "then open http://localhost:8000/ (the speech model downloads on the first Start)."
+echo "Done. Open Scripture from Applications (or the Dock). The first time, allow the"
+echo "microphone when macOS asks. The speech model downloads on the first Start listening."

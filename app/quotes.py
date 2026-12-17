@@ -43,11 +43,13 @@ class QuoteMatcher:
         self.min_words = min_words
         self.max_candidates = max_candidates
         self.norm_text: list[str] = []
+        self.norm_len: list[int] = []
         self.index: dict[str, list[int]] = defaultdict(list)
         df: Counter[str] = Counter()
         for i, v in enumerate(bible.verses):
             words = norm_words(v.text)
             self.norm_text.append(" ".join(words))
+            self.norm_len.append(len(words))
             for w in set(words):
                 if w not in STOPWORDS and len(w) > 2:
                     self.index[w].append(i)
@@ -56,15 +58,17 @@ class QuoteMatcher:
         self.idf = {w: math.log(n / c) for w, c in df.items()}
 
     def _candidates(self, words: list[str]) -> list[int]:
-        scores: Counter[int] = Counter()
+        scores: dict[int, float] = defaultdict(float)
         for w in set(words):
             idf = self.idf.get(w)
             if idf is None or idf < 2.0:  # skip very common content words
                 continue
             for i in self.index[w]:
                 scores[i] += idf
-        # require overlap on more than one rare word
-        return [i for i, s in scores.most_common(self.max_candidates) if s >= 6.0]
+        # require overlap on more than one rare word (filter first: most verses share one)
+        kept = [(i, s) for i, s in scores.items() if s >= 6.0]
+        kept.sort(key=lambda x: x[1], reverse=True)  # stable: ties keep index order
+        return [i for i, _ in kept[:self.max_candidates]]
 
     FRAG = 8  # words per verse fragment
     STEP = 4
@@ -79,13 +83,22 @@ class QuoteMatcher:
         not quoting any particular verse. Require several shared content words, or
         rare ones ("the Lord is my shepherd": shepherd is rare).
         """
-        shared = {w for w in words if w not in STOPWORDS and len(w) > 2} & set(region.split())
+        return self._enough({w for w in words if w not in STOPWORDS and len(w) > 2}
+                            & set(region.split()))
+
+    def _enough(self, shared: set[str]) -> bool:
         if len(shared) >= self.MIN_CONTENT:
             return True
         return sum(self.idf.get(w, 0.0) for w in shared) >= self.MIN_RARITY
 
     def _match(self, needle: str, speech: str) -> float:
         """Fuzzy score of `needle` inside `speech`, 0 unless the overlap is substantive."""
+        # Cheap pre-check, same answer: the matched region is part of `speech`, so a
+        # content word it shares with `needle` is a substring of `speech`. If those
+        # can't add up to a substantive overlap, skip the fuzzy alignment.
+        if not self._enough({w for w in needle.split()
+                             if w not in STOPWORDS and len(w) > 2 and w in speech}):
+            return 0.0
         if len(needle) <= len(speech):
             al = fuzz.partial_ratio_alignment(needle, speech, score_cutoff=self.min_score)
             region = speech[al.dest_start:al.dest_end] if al else ""
@@ -96,7 +109,7 @@ class QuoteMatcher:
             return 0.0
         return al.score
 
-    def _score(self, verse_text: str, speech: str) -> tuple[float, int]:
+    def _score(self, verse_text: str, speech: str, nspeech: int | None = None) -> tuple[float, int]:
         """Return (best fuzzy score, approx. number of verse words matched).
 
         Short verses are matched whole. Long verses are also cut into overlapping
@@ -104,7 +117,8 @@ class QuoteMatcher:
         """
         vwords = verse_text.split()
         best, span = 0.0, 0
-        nspeech = len(speech.split())
+        if nspeech is None:
+            nspeech = len(speech.split())
         if nspeech >= min(len(vwords), self.FRAG):
             s = self._match(verse_text, speech)
             if s:
@@ -136,7 +150,7 @@ class QuoteMatcher:
         speech = " ".join(words)
         out: list[QuoteMatch] = []
         for i in self._candidates(words):
-            score, span_words = self._score(self.norm_text[i], speech)
+            score, span_words = self._score(self.norm_text[i], speech, len(words))
             if score < self.min_score or span_words < self.min_words:
                 continue
             conf = self._confidence(score, span_words)

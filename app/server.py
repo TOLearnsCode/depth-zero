@@ -7,33 +7,43 @@ thread and talks to the operator panel and display over WebSockets.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import hashlib
+import json
 import logging
 import os
+import platform
 import tempfile
 import threading
 import time
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.requests import HTTPConnection
 
+from .access import is_local, origin_ok
+from . import backgrounds, sound
+from .audio import AudioWindows, FileAudioSource, InputLost, rms
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
 from .document import build_parts, to_document_text, to_docx
 from .package import Sources, safe, save_folder, zip_folder
-from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service
-from .quotes import QuoteMatcher
+from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service, transcribe_with_settings
+from .incremental import BackgroundProcess, LiveGovernor, state_path_for
 from .recorder import WavRecorder
 from .sections import KINDS, Section
 from .service_log import ServiceLog, fmt_elapsed
-from .transcribe import FakeTranscriber, merge_overlap
+from .testrun import format_timing, upload_path
+from .transcribe import FakeTranscriber, LiveStepper
 
 log = logging.getLogger("scripture")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -67,18 +77,34 @@ class Hub:
         self._post_lock = threading.Lock()
         self._post_queue: list[tuple[Path, Path, str | None]] = []
         self._post_thread: threading.Thread | None = None
+        # background transcript during the service (app/incremental.py); live always wins
+        self.bg: BackgroundProcess | None = None
+        self.governor = LiveGovernor(settings.hop_seconds)
+        self.behind = False  # live is behind (the governor's last verdict)
+        # 'Test with a recording': a file played through the live pipeline at real speed
+        self.test: dict | None = None  # progress + timing of the latest test (None: no test)
+        self.test_file: Path | None = None
+        self.test_speed = 1.0  # real time; tests play faster
+        self.transcriber_factory = None  # override (tests); default: this machine's live model
+        self._final_model: tuple[str | None, bool] = (None, False)
+        # sound status (app/sound.py): which input, and a plain reason if it can't be opened
+        self.sound_choice = sound.Choice(None, None)
+        self.sound_error: dict | None = None  # {"code", "message"} until the next Start
+        self.sound_test: sound.SoundTest | None = None  # the 5-second 'Test sound'
+        self._run_done = threading.Event()  # set when the current pipeline run ends
 
     # ---------------------------------------------------------------- sending
 
     async def _send(self, clients: set[WebSocket], msg: dict) -> None:
-        dead = []
-        for ws in list(clients):
-            try:
-                await ws.send_json(msg)
-            except Exception:  # noqa: BLE001
-                dead.append(ws)
-        for ws in dead:
-            clients.discard(ws)
+        targets = list(clients)
+        if not targets:
+            return
+        payload = json.dumps(msg)
+        results = await asyncio.gather(*(ws.send_text(payload) for ws in targets),
+                                       return_exceptions=True)
+        for ws, r in zip(targets, results):
+            if isinstance(r, Exception):
+                clients.discard(ws)
 
     async def to_operators(self, msg: dict) -> None:
         await self._send(self.operators, msg)
@@ -107,11 +133,116 @@ class Hub:
             "post": self.post_public(),
             "recording": bool(self.recorder or self.last_recording),
             "sections": self.log.sections.to_list(),
+            "test": self.test_public(),
+            "sound": self.sound_info(),
         }
+
+    # ------------------------------------------------------------ sound status
+
+    def _pick_input(self) -> sound.Choice:
+        return sound.pick_input(sound.load_pref(settings.audio_config_path), settings.audio_device)
+
+    def sound_info(self) -> dict:
+        """Is sound reaching the app? One message for the status line:
+        state idle|starting|receiving|silent|error, the device, the level and a plain line."""
+        a = self._audio
+        testing = self.listening and self.test_file is not None
+        info = {"type": "sound", "state": "idle", "device": None, "rms": 0.0,
+                "message": "", "code": None, "missing": None}
+        if self.sound_error:
+            return {**info, "state": "error", "device": self.sound_choice.name,
+                    "code": self.sound_error["code"], "message": self.sound_error["message"]}
+        if not self.listening:
+            choice = self._pick_input()
+            return {**info, "device": choice.name, "missing": choice.missing,
+                    "message": choice.notice}
+        info["device"] = self.test_file.name if testing else self.sound_choice.name
+        info["missing"] = self.sound_choice.missing
+        if a is None or a.blocks == 0:  # model still loading / input just opened
+            if a is not None and a.silent_for() >= settings.silence_warn_seconds:
+                return {**info, "state": "silent", "message": sound.silent_message(settings.silence_warn_seconds, testing)}
+            return {**info, "state": "starting", "message": "Getting ready…" if not testing else ""}
+        info["rms"] = a.level
+        if a.silent_for() >= settings.silence_warn_seconds:
+            return {**info, "state": "silent",
+                    "message": sound.silent_message(settings.silence_warn_seconds, testing)}
+        return {**info, "state": "receiving", "message": self.sound_choice.notice if not testing else ""}
+
+    def _sound_monitor(self, done: threading.Event) -> None:
+        """While a run lasts: the level and the sound status every half second, even while the
+        speech model is busy (the pipeline loop can be seconds between windows)."""
+        while not done.wait(0.5):
+            a = self._audio
+            if a is not None:
+                self.from_thread(self.to_operators({"type": "level", "rms": a.level}))
+            self.from_thread(self.to_operators(self.sound_info()))
+
+    def set_input(self, name: str | None) -> tuple[bool, str | None]:
+        """Remember the input to use (by name; None = the Mac's default). Refused while
+        listening: reopening the input mid-service would cut the recording, so the operator
+        stops first."""
+        if self.listening:
+            return False, "Press Stop first. Changing the input while listening would cut the recording."
+        self.stop_sound_test()  # never re-scan the devices under an open test stream
+        self.sound_error = None  # a new choice: the old input's problem no longer applies
+        if name:
+            sound.refresh_devices()
+            hit = next((d for d in sound.input_devices() if d["name"] == name), None)
+            if hit is None:
+                return False, f"{name} isn't plugged in. Plug it in, or choose another."
+        sound.save_pref(settings.audio_config_path, name or None)
+        return True, None
+
+    def sound_test_blocker(self) -> str | None:
+        if self.test_file is not None and self.listening:
+            return "A test recording is playing. Press Stop test first."
+        if self.listening:
+            return "It's listening. Press Stop first, then test the sound."
+        if self.sound_test and self.sound_test.running:
+            return "The sound test is already running."
+        return None
+
+    def start_sound_test(self) -> str | None:
+        """Listen on the chosen input for a few seconds and stream levels. Starts no service:
+        no recording, no log, no clock. Returns why it can't, or None."""
+        reason = self.sound_test_blocker()
+        if reason:
+            return reason
+        choice = self._pick_input()
+        total = settings.sound_test_seconds
+
+        def on_level(level: float, left: float) -> None:
+            self.from_thread(self.to_operators({"type": "sound_test", "done": False,
+                                                "device": choice.name, "rms": level, "seconds_left": round(left, 1)}))
+
+        def on_done(result: dict) -> None:
+            if not result.get("cancelled"):
+                self.from_thread(self.to_operators({"type": "sound_test", "done": True, "rms": 0.0,
+                                                    "seconds_left": 0.0, **result,
+                                                    "notice": choice.notice}))
+
+        self.sound_test = sound.SoundTest(choice.index, choice.name, total, settings.silence_rms,
+                                          on_level, on_done)
+        self.sound_test.start()
+        return None
+
+    def stop_sound_test(self) -> None:
+        t, self.sound_test = self.sound_test, None
+        if t:
+            t.cancel()
 
     def post_public(self) -> dict:
         return {"state": self.post["state"], "error": self.post["error"],
-                "service": self.post["service"], "files": sorted(self.post["files"])}
+                "service": self.post["service"], "files": sorted(self.post["files"]),
+                "note": self.post.get("note")}
+
+    def note_model(self, transcriber) -> None:
+        """Tell the panel when the live model is a backup (the usual one failed to load)."""
+        name = getattr(transcriber, "model_name", None)
+        self.status["model_note"] = (f"Using backup model ({name})"
+                                     if getattr(transcriber, "is_backup", False) else None)
+        log.info("live speech model: %s%s", name, " (backup)" if self.status["model_note"] else "")
+        self.from_thread(self.to_operators({"type": "status", "status": self.status}))
 
     def sections_changed(self) -> None:
         self.log.save()
@@ -184,42 +315,75 @@ class Hub:
             self.from_thread(self.go_live(top.to_dict()))
 
     def _run(self) -> None:
+        audio = None
+        test = self.test_file is not None
+        done = self._run_done
+        self.governor = LiveGovernor(settings.hop_seconds)  # a new run counts skipped audio from 0
         try:
-            if settings.fake_transcriber:
+            if settings.fake_transcriber and not test:
                 transcriber = FakeTranscriber()
                 windows = self._fake_windows()
             else:
-                from .audio import AudioWindows, rms
                 from .transcribe import describe, make_transcriber
 
                 log.info("speech to text: %s", describe())
-                transcriber = make_transcriber()
+                transcriber = (self.transcriber_factory or make_transcriber)()
+                self.note_model(transcriber)
+                if test:
+                    # the very same path as the mic: a source of windows, the recorder as its sink
+                    audio = FileAudioSource(self.test_file, settings.sample_rate,
+                                            settings.window_seconds, settings.hop_seconds,
+                                            sink=self._record, speed=self.test_speed,
+                                            silence_rms=settings.silence_rms)
+                    self._audio = audio
+                    self.test.update(
+                        duration=audio.prepare(), live_model=getattr(transcriber, "model_name", None),
+                        live_backup=bool(getattr(transcriber, "is_backup", False)))
+                    self.log.start(test=True)  # the service clock starts with the recording
+                    self.test["service"] = self.log.path(".wav").stem
+                    self.from_thread(self.to_operators(self.state()))
                 self.open_recorder()
-                self._audio = AudioWindows(settings.audio_device, settings.sample_rate,
-                                           settings.window_seconds, settings.hop_seconds,
-                                           sink=self._record)
-                windows = iter(self._audio)
-            prev: list[str] = []
+                if not test:
+                    audio = self._audio = AudioWindows(
+                        self.sound_choice.index, settings.sample_rate, settings.window_seconds,
+                        settings.hop_seconds, sink=self._record, silence_rms=settings.silence_rms)
+                windows = iter(audio)
+            stepper = LiveStepper(transcriber, settings.whisper_prompt)
             last_level = 0.0
             for window in windows:
                 if self._stop.is_set():
                     break
-                if self._audio and time.time() - last_level > 0.5:
+                if audio and test and time.time() - last_level > 0.5:
                     last_level = time.time()
-                    self.from_thread(self.to_operators({"type": "level", "rms": self._audio.level}))
+                    self.from_thread(self.to_operators({"type": "test", "test": self.test_public()}))
+                skipped = audio.skipped if audio else 0.0
                 if not settings.fake_transcriber and rms(window) < settings.silence_rms:
+                    self.govern(0.0, skipped)
                     continue
-                recent = " ".join(list(self.transcript)[-30:])
-                prompt = f"{settings.whisper_prompt} {recent}".strip()
-                words = transcriber.transcribe(window, prompt=prompt).split()
-                new = merge_overlap(prev, words)
-                prev = (prev + new)[-60:]
+                began = time.monotonic()
+                new = stepper.step(window, " ".join(list(self.transcript)[-30:]))
+                took = time.monotonic() - began
+                self.govern(took, skipped)
+                if test:
+                    self._note_step(took)
                 self.handle_text(" ".join(new))
         except Exception as e:  # noqa: BLE001
             log.exception("pipeline stopped")
-            self.status["error"] = f"{type(e).__name__}: {e}"
+            unreadable = test and audio is not None and not self.test.get("service")
+            self.status["error"] = (f"Couldn't play that recording: {e}" if unreadable
+                                    else f"{type(e).__name__}: {e}")
+            if not test and (isinstance(e, InputLost) or (audio is not None and audio.blocks == 0)):
+                # the input itself: say what to do in plain words, not "PortAudioError: ..."
+                code, message = sound.describe_input_error(e, self.sound_choice.name)
+                self.sound_error = {"code": code, "message": message}
+                self.status["error"] = message
+            if test:
+                self.test["error"] = self.status["error"]
         finally:
             self.listening = False
+            done.set()
+            if test and audio is not None:
+                self.test.update(position=audio.position, skipped=audio.skipped)
             self.close_recorder(transcribe=True)
             self.from_thread(self.to_operators(self.state()))
 
@@ -229,6 +393,31 @@ class Hub:
             yield np.zeros(10, dtype=np.float32)
 
     # -------------------------------------------------------------- recording
+
+    def govern(self, step_seconds: float, skipped: float) -> None:
+        """Pause the background transcript while live is behind; resume once it keeps up."""
+        self.behind = self.governor.observe(step_seconds, skipped)
+        if self.bg:
+            self.bg.set_paused(self.behind)
+
+    def start_background(self, wav: Path) -> None:
+        """Low-priority worker that transcribes the recording as it grows (Intel only: Apple
+        Silicon is fast enough to do the whole file after Stop)."""
+        from . import transcribe as t
+        if self.bg and self.bg.alive:
+            return
+        if not settings.background_transcribe or settings.fake_transcriber or t.engine() != "faster":
+            return
+        try:
+            self.bg = BackgroundProcess.spawn(wav)
+            atexit.register(self.stop_background)  # never leave a paused worker behind
+        except OSError:
+            log.exception("could not start the background transcript")
+
+    def stop_background(self) -> None:
+        bg, self.bg = self.bg, None
+        if bg:
+            bg.stop()
 
     def _record(self, block) -> None:  # audio thread
         r = self.recorder
@@ -248,13 +437,19 @@ class Hub:
         padded = self.recorder.pad_to(self.log.elapsed())
         if padded > 1:
             log.info("recording: %.0f s of silence for the gap since the clock started", padded)
+        self.start_background(path)
 
     def close_recorder(self, transcribe: bool) -> None:
+        bg_used = self.bg is not None
+        self.stop_background()  # before the tail pass, which takes over from its saved progress
         r, self.recorder = self.recorder, None
         if not r:
             return
         r.close()
         self.last_recording = r.path
+        if self.test and self.test.get("service") == r.path.stem:
+            self.test.update(stopped_at=time.time(),
+                             bg_done=self._bg_done(r.path) if bg_used else None)
         if transcribe and settings.post_transcribe and r.frames > settings.sample_rate:
             base = r.path.with_suffix("")
             self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title(),
@@ -283,10 +478,13 @@ class Hub:
             self.post = {"state": "running", "files": {}, "error": None, "service": wav.stem}
             self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
             try:
-                files = post_service(wav, base, self.detector.fresh(), self.post_transcribe, title)
+                files = post_service(wav, base, self.detector.fresh(), self._timed_transcribe, title)
                 doc_title = f"Service — {date}" if date else None
                 files.update(self._final_documents(files, base, sections, doc_title))
-                self.post = {"state": "done", "files": files, "error": None, "service": wav.stem}
+                files.update(self._finish_test(wav))
+                note = files[".model.txt"].read_text().strip() if ".model.txt" in files else None
+                self.post = {"state": "done", "files": files, "error": None, "service": wav.stem,
+                             "note": note}
                 log.info("post-service transcript written: %s.*", base)
                 if date:
                     self._export(self._final_sources(files, sections, date, wav), wav.stem)
@@ -294,11 +492,21 @@ class Hub:
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
                              "error": f"Speech engine not installed ({e}). Run: pip install "
                                       "-r requirements-mac.txt (M-chip) or requirements-intel.txt (Intel)"}
+                self._finish_test(wav, self.post["error"])
             except Exception as e:  # noqa: BLE001
                 log.exception("post-service transcription failed")
                 self.post = {"state": "error", "files": {}, "service": wav.stem,
                              "error": f"{type(e).__name__}: {e}"}
+                self._finish_test(wav, self.post["error"])
             self.from_thread(self.to_operators({"type": "post", "post": self.post_public()}))
+            if self.test:
+                self.from_thread(self.to_operators({"type": "test", "test": self.test_public()}))
+
+    def _timed_transcribe(self, path):
+        """The after-service pass, remembering which model made it (for the timing summary)."""
+        segments = (self.post_transcribe or transcribe_with_settings)(path)
+        self._final_model = (getattr(segments, "model", None), bool(getattr(segments, "backup", False)))
+        return segments
 
     @staticmethod
     def _final_documents(files: dict, base: Path, sections, title) -> dict[str, Path]:
@@ -323,8 +531,10 @@ class Hub:
             return Path(files[k]).read_text() if k in files else ""
         parts = build_parts(load_segments(files[".transcript.jsonl"]), sections,
                             load_markers(files[".markers.json"]))
+        extra = {f"Timing - {date}.txt": read(".timing.txt")} if ".timing.txt" in files else {}
         return Sources(date, parts, read(".txt"), read(".plain.txt"), read(".srt"), read(".vtt"),
-                       read(".scriptures.txt"), read(".scriptures.csv"), final=True, recording=wav)
+                       read(".scriptures.txt"), read(".scriptures.csv"), final=True, recording=wav,
+                       extra=extra)
 
     def sources(self) -> Sources | None:
         """Everything for this service's folder: final transcript when ready, else live."""
@@ -339,9 +549,12 @@ class Hub:
             return self._final_sources(files, self.log.sections.items, date, recording)
         lg = self.log
         parts = build_parts(lg.segments, lg.sections.items, lg.markers())
+        timing = wav.with_suffix(".timing.txt") if wav else None
+        extra = ({f"Timing - {date}.txt": timing.read_text()}
+                 if timing and timing.exists() else {})
         return Sources(date, parts, lg.transcript_text(), lg.transcript_text(False),
                        lg.transcript_srt(), lg.transcript_vtt(), lg.to_chapters(), lg.to_csv(),
-                       recording=recording)
+                       recording=recording, extra=extra)
 
     @staticmethod
     def _export(src: Sources, service_id: str) -> Path | None:
@@ -371,30 +584,125 @@ class Hub:
         self.sections_changed()
         return s
 
-    def new_service(self) -> None:
-        """'New service': finish the old recording (and transcribe it), restart the clock."""
-        listening = self.listening
-        self.close_recorder(transcribe=True)
+    def _clear_service(self, test: bool = False) -> None:
+        """Forget the current service (transcript, suggestions, log, any test) and restart the clock."""
         self.detector.reset()
         self.suggestions.clear()
         self.transcript.clear()
-        self.log.start()
+        self.log.start(test=test)
         self.last_recording = None
+        self.test = self.test_file = None
+
+    def new_service(self) -> None:
+        """'New service': finish the old recording (and transcribe it), restart the clock."""
+        if self.test_file and self.listening:
+            return  # a test recording is playing: Stop it first
+        listening = self.listening
+        self.close_recorder(transcribe=True)
+        self._clear_service()
         if listening and not settings.fake_transcriber:
             self.open_recorder()
 
     def start(self) -> None:
         if self.listening:
             return
-        self._stop.clear()
+        if self.log.test or self.test or self.test_file:
+            self._clear_service()  # a real service never continues a test (or replays its file)
         self.log.ensure_started()  # stopping/restarting mid-service keeps the clock
+        self._launch()
+
+    def _launch(self) -> None:
+        self.stop_sound_test()  # the input is needed for the real run
+        self._stop.clear()
         self.status["error"] = None
+        self.sound_error = None
+        if self.test_file is None:
+            self.sound_choice = self._pick_input()
         self.listening = True
+        done = self._run_done = threading.Event()
+        threading.Thread(target=self._sound_monitor, args=(done,), daemon=True,
+                         name="sound-monitor").start()
         self._worker = threading.Thread(target=self._run, daemon=True, name="pipeline")
         self._worker.start()
 
+    # ----------------------------------------------------- test with a recording
+
+    def test_blocker(self) -> str | None:
+        """Why a test can't start now, or None. A test uses the whole machine: it must not
+        run over a live service or while the last transcript is still being made."""
+        if self.listening:
+            return "It's still listening. Press Stop first."
+        if self.post["state"] == "running" or self._post_queue:
+            return "The final transcript is still being made. Wait until it says done."
+        return None
+
+    def start_test(self, path: Path) -> str | None:
+        """Play a recording through the whole live pipeline at real speed, as if it came from
+        the desk. Returns why it can't, or None. Marked TEST everywhere."""
+        reason = self.test_blocker()
+        if reason:
+            return reason
+        if not Path(path).is_file():
+            return "Can't find that recording."
+        self._clear_service(test=True)
+        self.test_file = Path(path)
+        self.test = {"file": self.test_file.name, "duration": None, "position": 0.0,
+                     "skipped": 0.0, "steps": 0, "step_total": 0.0, "step_max": 0.0,
+                     "live_model": None, "live_backup": False, "bg_done": None, "service": None,
+                     "stopped_at": None, "final_seconds": None, "final_model": None,
+                     "final_backup": False, "error": None}
+        self._launch()
+        self.from_thread(self.to_operators(self.state()))
+        return None
+
+    def test_public(self) -> dict | None:
+        t = self.test
+        if t is None:
+            return None
+        a = self._audio
+        if isinstance(a, FileAudioSource):
+            t["position"], t["skipped"] = a.position, a.skipped
+        return {**{k: v for k, v in t.items() if k not in ("service", "stopped_at", "bg_done")},
+                "playing": bool(self.listening and self.test_file), "behind": self.behind}
+
+    def _note_step(self, took: float) -> None:
+        t = self.test
+        t["steps"] += 1
+        t["step_total"] += took
+        t["step_max"] = max(t["step_max"], took)
+        if isinstance(self._audio, FileAudioSource):
+            t["position"], t["skipped"] = self._audio.position, self._audio.skipped
+
+    @staticmethod
+    def _bg_done(wav: Path) -> float:
+        """Seconds of the recording the background transcript had finished (0 if none yet)."""
+        try:
+            return float(json.loads(state_path_for(wav).read_text())["done"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0.0
+
+    def _finish_test(self, wav: Path, error: str | None = None) -> dict[str, Path]:
+        """The final transcript is ready (or failed): write <start>.timing.txt."""
+        t = self.test
+        if not t or t.get("service") != wav.stem or t.get("stopped_at") is None:
+            return {}
+        t["final_seconds"] = None if error else round(time.time() - t["stopped_at"], 1)
+        t["final_model"], t["final_backup"] = self._final_model
+        t["error"] = error
+        try:
+            from . import transcribe as speech
+            engine = speech.describe()
+        except Exception:  # noqa: BLE001
+            engine = ""
+        info = {**t, "hop": settings.hop_seconds, "engine": engine,
+                "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores"}
+        path = wav.with_suffix(".timing.txt")
+        path.write_text(format_timing(info))
+        return {".timing.txt": path}
+
     def stop(self) -> None:
         self._stop.set()
+        self.stop_sound_test()
         if self._audio:
             self._audio.stop()
             self._audio = None
@@ -409,7 +717,7 @@ class Hub:
         entry = self.log.went_live(item)
         self.live["time"] = fmt_elapsed(entry.live_at[-1])
         await self.to_operators({"type": "log", "entries": [entry.to_dict()],
-                                 "started_at": self.log.started_at})
+                                 "date": self.log.date_label(), "started_at": self.log.started_at})
         await self.to_displays({"type": "live", **self.live})
         await self.to_operators({"type": "live", "live": self.live})
         if self.propresenter:
@@ -421,8 +729,14 @@ class Hub:
                 self.status["propresenter"] = {"enabled": True, "connected": False, "error": str(e)}
                 await self.to_operators({"type": "status", "status": self.status})
 
+    async def set_background(self, b: dict) -> None:
+        msg = backgrounds.message(b)
+        await self.to_displays(msg)
+        await self.to_operators({**msg, "chosen": b["id"]})
+
     async def clear(self) -> None:
         self.live = None
+        # Only the verse goes: the background is separate and stays (never a black screen).
         await self.to_displays({"type": "clear"})
         await self.to_operators({"type": "live", "live": None})
         if self.propresenter:
@@ -438,7 +752,6 @@ hub = Hub()
 def build_detector() -> Detector:
     bible = Bible(settings.db_path)
     hub.status["translation"] = bible.translation
-    quotes = QuoteMatcher(bible, settings.quote_min_score, settings.quote_min_words)
     semantic = None
     if settings.semantic_enabled:
         try:
@@ -449,9 +762,34 @@ def build_detector() -> Detector:
         except ImportError as e:
             log.warning("Paraphrase matching disabled (%s): references and quotes still "
                         "work. It needs requirements-mac.txt (not installed on Intel Macs).", e)
-    return Detector(bible, quotes, semantic, suggest_threshold=settings.auto_suggest_threshold,
-                    cooldown=settings.suggestion_cooldown_seconds,
-                    semantic_top_k=settings.semantic_top_k)
+    return Detector.from_settings(bible, settings, semantic)
+
+
+def load_pp_config() -> dict | None:
+    """Version/host/port/theme(/password for 6) saved by Menu > Connect ProPresenter, or
+    None. Files from before ProPresenter 6 support have no version: they are 7."""
+    try:
+        cfg = json.loads(Path(settings.propresenter_config_path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cfg, dict) or not cfg.get("host") or not cfg.get("port"):
+        return None
+    cfg["version"] = 6 if cfg.get("version") == 6 else 7
+    return cfg
+
+
+def save_pp_config(cfg: dict | None) -> None:
+    path = Path(settings.propresenter_config_path)
+    if cfg is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # It may hold the ProPresenter 6 password: owner-only, never readable by other users.
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(cfg, indent=2))
+    os.replace(tmp, path)
 
 
 @asynccontextmanager
@@ -459,10 +797,13 @@ async def lifespan(app: FastAPI):
     hub.loop = asyncio.get_running_loop()
     if hub.detector is None:
         hub.detector = build_detector()
-    if settings.propresenter_enabled:
+    saved = load_pp_config()
+    if saved or settings.propresenter_enabled:
         from .propresenter import ProPresenter
 
-        hub.propresenter = ProPresenter.from_settings(settings)
+        hub.propresenter = (_pp_client(saved["host"], saved["port"], saved["version"],
+                                       saved.get("password", "")) if saved
+                            else ProPresenter.from_settings(settings))
         st = await hub.propresenter.status()
         hub.status["propresenter"] = {"enabled": True, **st}
     yield
@@ -474,6 +815,38 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Live Scripture", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+# ------------------------------------------------------------------ access
+# Only this Mac can operate the app; other devices may only watch /display.
+
+OPEN_PATHS = {"/display", "/favicon.ico"}
+ONLY_THIS_MAC = ("Scripture's control panel only works on the Mac running it. "
+                 "This device can open /display to show the verses.")
+
+
+def _local(conn: HTTPConnection) -> bool:
+    """Request comes from this Mac itself (tests swap this out)."""
+    server = conn.scope.get("server")
+    return is_local(conn.client.host if conn.client else None,
+                    server[0] if server else None, conn.headers.get("host"))
+
+
+def _same_origin(conn: HTTPConnection) -> bool:
+    """Not sent by some other website's page (not swapped out by tests, unlike _local)."""
+    return origin_ok(conn.headers.get("origin"), conn.headers.get("host"))
+
+
+@app.middleware("http")
+async def only_this_mac(request: Request, call_next):
+    path = request.url.path
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+        return JSONResponse({"error": "Request from another website refused."}, status_code=403)
+    own_image = path.startswith(backgrounds.OWN_URL) and request.method in ("GET", "HEAD")
+    if path in OPEN_PATHS or path.startswith("/static/") or own_image or _local(request):
+        return await call_next(request)
+    if path == "/":
+        return PlainTextResponse(ONLY_THIS_MAC, status_code=403)
+    return JSONResponse({"error": ONLY_THIS_MAC}, status_code=403)
+
 
 @app.get("/")
 def operator_page():
@@ -483,6 +856,17 @@ def operator_page():
 @app.get("/display")
 def display_page():
     return FileResponse(STATIC / "display.html")
+
+
+@app.get(backgrounds.OWN_URL + "{name}")
+def own_background_image(name: str):
+    """Open like /display: other devices showing /display need the pictures."""
+    p = backgrounds.own_path(name)
+    if p is None:
+        return JSONResponse({"error": "No such background."}, status_code=404)
+    # The name holds a hash of the picture, so it never changes: cache it for good.
+    return FileResponse(p, media_type=backgrounds.IMAGE_TYPES[p.suffix[1:]],
+                        headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 @app.get("/api/state")
@@ -588,11 +972,60 @@ def api_recording():
     return FileResponse(path, media_type="audio/wav", filename=Path(path).name)
 
 
+# ------------------------------------------------------------- sound input
+# Menu > Sound input: which input to listen to (remembered by name in data/audio.json) and a
+# five-second "Test sound". Same access rules as everything else: only this Mac, never from
+# another website's page (the middleware above).
+
+
+def _devices_payload() -> dict:
+    if not hub.listening and not (hub.sound_test and hub.sound_test.running):
+        sound.refresh_devices()  # pick up a cable plugged in since the app started
+    saved = sound.load_pref(settings.audio_config_path)
+    choice = hub._pick_input()
+    devices = [{**d, "current": d["index"] == choice.index} for d in sound.input_devices()]
+    default = sound.default_input_name()
+    for d in devices:
+        d["default"] = d["name"] == default
+        if choice.index is None:  # nothing chosen: the Mac's default is the one in use
+            d["current"] = d["default"]
+    return {"devices": devices, "current": choice.name, "saved": saved, "missing": choice.missing,
+            "default": default, "message": choice.notice, "listening": hub.listening}
+
+
 @app.get("/api/devices")
 def api_devices():
-    from .audio import list_input_devices
+    return _devices_payload()
 
-    return list_input_devices()
+
+class AudioDeviceBody(BaseModel):
+    name: str | None = None  # the input's name; null or "" = the Mac's default
+
+
+@app.post("/api/audio/device")
+async def api_audio_device(body: AudioDeviceBody):
+    ok, error = await asyncio.to_thread(hub.set_input, body.name)
+    if not ok:
+        status = 409 if hub.listening else 404
+        return JSONResponse({"ok": False, "error": error}, status_code=status)
+    payload = await asyncio.to_thread(_devices_payload)
+    await hub.to_operators(hub.sound_info())
+    return {"ok": True, **payload}
+
+
+@app.post("/api/audio/test")
+async def api_audio_test():
+    error = await asyncio.to_thread(hub.start_sound_test)
+    if error:
+        return JSONResponse({"ok": False, "error": error}, status_code=409)
+    return {"ok": True, "seconds": settings.sound_test_seconds}
+
+
+@app.post("/api/audio/test/stop")
+async def api_audio_test_stop():
+    await asyncio.to_thread(hub.stop_sound_test)
+    await hub.to_operators(hub.sound_info())
+    return {"ok": True}
 
 
 class InjectBody(BaseModel):
@@ -605,6 +1038,315 @@ def api_inject(body: InjectBody):
     before = len(hub.suggestions)
     hub.handle_text(body.text)
     return {"new_suggestions": list(hub.suggestions)[: len(hub.suggestions) - before]}
+
+
+# ------------------------------------------------------ test with a recording
+# Menu > Test with a recording: the panel posts the chosen file's bytes (browsers can't give a
+# path). It is saved under data/test/ (never ~/Documents) and played through the live pipeline.
+# The usual access rules apply: only this Mac, never from another website's page.
+
+NOT_AUDIO = "That isn't a recording Scripture can play. Choose a .wav, .m4a, .mp3 or .mp4 file."
+
+
+@app.post("/api/test/start")
+async def api_test_start(request: Request):
+    dest = upload_path(settings.test_dir, unquote(request.headers.get("x-filename", "")))
+    if dest is None:
+        return {"ok": False, "error": NOT_AUDIO}
+    reason = hub.test_blocker()  # before copying a big file
+    if reason:
+        return {"ok": False, "error": reason}
+    settings.test_dir.mkdir(parents=True, exist_ok=True)
+    for old in settings.test_dir.iterdir():  # one recording at a time
+        if old.is_file():
+            old.unlink(missing_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    size = 0
+    with part.open("wb") as f:
+        async for chunk in request.stream():
+            size += len(chunk)
+            f.write(chunk)
+    if not size:
+        part.unlink(missing_ok=True)
+        return {"ok": False, "error": "That file is empty."}
+    os.replace(part, dest)
+    error = hub.start_test(dest)
+    return {"ok": True} if error is None else {"ok": False, "error": error}
+
+
+# ------------------------------------------------- /display backgrounds
+# Menu > Display background: built-in (manifest) + own uploads, one chosen for every /display.
+
+class ChooseBackgroundBody(BaseModel):
+    id: str
+
+
+def _bg_error(status: int, text: str) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": text}, status_code=status)
+
+
+@app.get("/api/backgrounds")
+def api_backgrounds():
+    return backgrounds.listing()
+
+
+@app.put("/api/backgrounds/chosen")
+async def api_background_choose(body: ChooseBackgroundBody):
+    b = backgrounds.choose(body.id)
+    if b is None:
+        return _bg_error(404, "That background isn't there any more.")
+    await hub.set_background(b)
+    return {"ok": True, **backgrounds.listing()}
+
+
+@app.post("/api/backgrounds")
+async def api_background_upload(request: Request):
+    """Raw image body (like /api/test/start) with the file name in X-Filename."""
+    cap = settings.background_max_bytes
+    mb = cap // (1024 * 1024)
+    too_big = f"That picture is too big (the limit is {mb} MB)."
+    try:
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _bg_error(413, too_big)
+    except ValueError:
+        pass
+    d = Path(settings.backgrounds_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    part = d / f".upload-{os.getpid()}-{time.time_ns()}.part"
+    digest, size, head, ext = hashlib.sha256(), 0, b"", None
+    try:
+        with part.open("wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > cap:
+                    return _bg_error(413, too_big)
+                if ext is None:
+                    head += chunk[:12]
+                    if len(head) >= 12:
+                        ext = backgrounds.sniff_type(head)
+                        if ext is None:
+                            break
+                digest.update(chunk)
+                f.write(chunk)
+        ext = ext or backgrounds.sniff_type(head)
+        if not size or ext is None:
+            return _bg_error(415, "That isn't a picture Scripture can show. Use a JPG, PNG or WebP file.")
+        name = backgrounds.own_filename(unquote(request.headers.get("x-filename", "")), digest.hexdigest(), ext)
+        os.replace(part, d / name)
+    finally:
+        part.unlink(missing_ok=True)
+    return JSONResponse({"ok": True, "background": backgrounds.get("own-" + Path(name).stem)}, status_code=201)
+
+
+@app.delete("/api/backgrounds/{bid}")
+async def api_background_delete(bid: str):
+    if not backgrounds.OWN_ID.match(bid):
+        return _bg_error(400, "Only your own pictures can be removed.")
+    was = backgrounds.chosen()["id"]
+    if not backgrounds.delete_own(bid):
+        return _bg_error(404, "That background isn't there.")
+    if was == bid:  # fall back to the default on every screen
+        await hub.set_background(backgrounds.chosen())
+    return {"ok": True, **backgrounds.listing()}
+
+
+# --------------------------------------------------------- ProPresenter setup
+# Menu > Connect ProPresenter: find it, pick the verse look (a ProPresenter theme), create
+# the Scripture message, send a test verse. Saved to data/propresenter.json.
+
+PP_NOT_FOUND = ("Can't reach ProPresenter. In ProPresenter open Settings > Network (ProPresenter 6: "
+                "Preferences > Network), tick Enable Network, and check the port.")
+PP_NO_MESSAGES = ("The current Look hides Messages, so verses won't show. In ProPresenter "
+                  "open Screens > Edit Looks and switch Messages on for the audience screen.")
+pp_transport = None  # tests swap in an httpx.MockTransport (ProPresenter 7)
+pp6_options: dict = {}  # tests shorten the ProPresenter 6 timeouts
+
+
+class PPConnectBody(BaseModel):
+    host: str = "127.0.0.1"
+    port: int | None = None  # None: try the common ports
+    password: str = ""       # ProPresenter 6 control password
+
+
+class PPThemeBody(BaseModel):
+    uuid: str
+    name: str
+    index: int = 0
+
+
+def _pp_client(host: str, port: int, version: int = 7, password: str = ""):
+    if version == 6:
+        from .propresenter6 import ProPresenter6
+
+        return ProPresenter6(host, port, password, **pp6_options)
+    from .propresenter import ProPresenter
+
+    return ProPresenter(host, port, "message", text_token=settings.propresenter_text_token,
+                        reference_token=settings.propresenter_reference_token,
+                        transport=pp_transport)
+
+
+async def _pp_publish(st: dict) -> None:
+    hub.status["propresenter"] = st
+    await hub.to_operators({"type": "status", "status": hub.status})
+
+
+async def _pp_find_6(host: str, port: int | None, password: str):
+    """Try ProPresenter 6 (port given, or the common ones). Returns (client, status, error)."""
+    from .propresenter import COMMON_PORTS
+
+    for p in ([port] if port else COMMON_PORTS):
+        pp = _pp_client(host, p, 6, password)
+        if not port:
+            pp.open_timeout = min(pp.open_timeout, 0.8)  # scanning: don't linger on closed ports
+        st = await pp.status()
+        if st["connected"]:
+            return pp, st, None
+        await pp.aclose()
+        if st.get("found"):
+            return None, None, st["error"]  # ProPresenter 6 answered but said no: say why
+    return None, None, None
+
+
+@app.get("/api/propresenter")
+async def api_pp_get():
+    cfg = load_pp_config() or {}
+    return {**hub.status["propresenter"], "host": cfg.get("host", "127.0.0.1"),
+            "port": cfg.get("port"), "theme": cfg.get("theme"), "version": cfg.get("version"),
+            "password_set": bool(cfg.get("password"))}  # never the password itself
+
+
+@app.post("/api/propresenter/connect")
+async def api_pp_connect(body: PPConnectBody):
+    from .propresenter import find_port
+
+    host = body.host.strip() or "127.0.0.1"
+    cfg = load_pp_config() or {}
+    # ProPresenter 7 first: it answers GET /version.
+    port = body.port or await find_port(host, transport=pp_transport)
+    pp, st = None, None
+    if port:
+        pp = _pp_client(host, port)
+        st = await pp.status()
+        if not st["connected"]:
+            await pp.aclose()
+            pp = None
+    if pp is None:
+        password = body.password or (cfg.get("password", "") if cfg.get("version") == 6
+                                     and cfg.get("host") == host else "")
+        pp, st, err = await _pp_find_6(host, body.port, password)
+        if pp is None:
+            return {"connected": False, "port": body.port, "error": err or PP_NOT_FOUND}
+        port = pp.port
+        try:
+            message = await pp.find_message()
+        except Exception as e:  # noqa: BLE001 - PP6Error is already human-readable
+            await pp.aclose()
+            return {"connected": False, "port": port, "error": str(e)}
+        saved = {"version": 6, "host": host, "port": port, "password": password}
+        themes, theme = [], None
+    else:
+        message = None
+        try:
+            themes = await pp.themes()
+        except Exception:  # noqa: BLE001 - connection works; themes are a nice-to-have
+            themes = []
+        theme = cfg.get("theme") if cfg.get("version") != 6 else None
+        saved = {"version": 7, "host": host, "port": port, **({"theme": theme} if theme else {})}
+    if hub.propresenter:
+        await hub.propresenter.aclose()
+    hub.propresenter = pp
+    save_pp_config(saved)
+    await _pp_publish({"enabled": True, **st})
+    return {"connected": True, "host": host, "port": port, "version": saved["version"],
+            "api_version": st.get("api_version"), "name": st.get("name"), "themes": themes,
+            "theme": theme, "message": message}
+
+
+@app.post("/api/propresenter/setup")
+async def api_pp_setup(theme: PPThemeBody):
+    """Create (or re-theme) the Scripture message, and check the Look shows Messages."""
+    if not hub.propresenter:
+        return {"ok": False, "error": "Connect to ProPresenter first."}
+    if hub.propresenter.version == 6:
+        return {"ok": False, "error": "ProPresenter 6 uses the Scripture message you made "
+                                       "yourself; there is nothing to set up here."}
+    try:
+        result = await hub.propresenter.ensure_message(theme.model_dump())
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"ProPresenter didn't accept the Scripture message ({e})."}
+    cfg = load_pp_config() or {}
+    save_pp_config({**cfg, "theme": theme.model_dump()})
+    warnings = [PP_NO_MESSAGES] if await hub.propresenter.messages_visible() is False else []
+    return {"ok": True, "result": result, "warnings": warnings}
+
+
+@app.post("/api/propresenter/test")
+async def api_pp_test():
+    """Put John 3:16 up through the Scripture message, then take it down after 8 s."""
+    if not hub.propresenter:
+        return {"ok": False, "error": "Connect to ProPresenter first."}
+    text = "For God so loved the world, that he gave his only begotten Son."
+    if hub.detector is not None:
+        v = hub.detector.bible.get(43, 3, 16)
+        text = v.text if v else text
+    try:
+        await hub.propresenter.show("John 3:16", text)
+    except Exception as e:  # noqa: BLE001
+        if hub.propresenter.version == 6:
+            return {"ok": False, "error": f"ProPresenter didn't show the test verse. {e}"}
+        return {"ok": False, "error": f"ProPresenter didn't show the test verse ({e}). "
+                                       "Run the setup step first."}
+
+    async def _later():
+        await asyncio.sleep(8)
+        try:
+            await hub.propresenter.clear()
+        except Exception:  # noqa: BLE001
+            pass
+
+    asyncio.create_task(_later())
+    warnings = [PP_NO_MESSAGES] if await hub.propresenter.messages_visible() is False else []
+    return {"ok": True, "warnings": warnings}
+
+
+@app.post("/api/propresenter/disconnect")
+async def api_pp_disconnect():
+    if hub.propresenter:
+        await hub.propresenter.aclose()
+    hub.propresenter = None
+    save_pp_config(None)
+    await _pp_publish({"enabled": False, "connected": False})
+    return {"ok": True}
+
+
+def busy_reason() -> str | None:
+    """Why quitting now would lose work, or None if it's safe."""
+    if hub.listening:
+        return "Press Stop first: it's still listening and recording."
+    if hub.post["state"] == "running" or hub._post_queue:
+        return ("The final transcript is still being made. Wait until it says done, "
+                "then quit, or it will be lost.")
+    return None
+
+
+quit_server = None  # tests swap this; default sends the server a Ctrl-C
+
+
+@app.post("/api/quit")
+async def api_quit():
+    """Menu > Quit Scripture: stop the background server (the Scripture app starts it again)."""
+    reason = busy_reason()
+    if reason:
+        return {"ok": False, "error": reason}
+
+    def _stop():
+        import signal
+
+        os.kill(os.getpid(), signal.SIGINT)  # uvicorn shuts down cleanly
+
+    asyncio.get_running_loop().call_later(0.3, quit_server or _stop)
+    return {"ok": True}
 
 
 async def _operator_command(msg: dict, ws: WebSocket) -> None:
@@ -644,12 +1386,15 @@ async def _operator_command(msg: dict, ws: WebSocket) -> None:
             hub.sections_changed()
         return
     elif t == "reset":  # new service: clears everything and restarts the log clock
-        hub.new_service()
+        await asyncio.to_thread(hub.new_service)
     await hub.to_operators(hub.state())
 
 
 @app.websocket("/ws/operator")
 async def ws_operator(ws: WebSocket):
+    if not (_local(ws) and _same_origin(ws)):
+        await ws.close(code=4403)
+        return
     await ws.accept()
     hub.operators.add(ws)
     await ws.send_json(hub.state())
@@ -666,6 +1411,7 @@ async def ws_operator(ws: WebSocket):
 async def ws_display(ws: WebSocket):
     await ws.accept()
     hub.displays.add(ws)
+    await ws.send_json(backgrounds.message(backgrounds.chosen()))  # first: never a black screen
     if hub.live:
         await ws.send_json({"type": "live", **hub.live})
     try:

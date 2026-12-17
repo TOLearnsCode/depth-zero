@@ -66,6 +66,16 @@ class Detector:
         self._last_emitted: dict[str, tuple[float, float]] = {}  # key -> (time, conf)
         self._context_chapter: tuple[int, int, float] | None = None  # book, chapter, when
 
+    @classmethod
+    def from_settings(cls, bible: Bible, s, semantic=None, *,
+                      suggest_threshold: float | None = None) -> "Detector":
+        """The detector as configured in app/config.py. One place, so the server,
+        transcribe_file.py and evaluate.py always detect the same way."""
+        return cls(bible, QuoteMatcher(bible, s.quote_min_score, s.quote_min_words), semantic,
+                   suggest_threshold=(s.auto_suggest_threshold if suggest_threshold is None
+                                      else suggest_threshold),
+                   cooldown=s.suggestion_cooldown_seconds, semantic_top_k=s.semantic_top_k)
+
     def fresh(self) -> "Detector":
         """A new detector with the same Bible/matchers/settings and empty state (for
         the post-service pass, so it doesn't disturb the live one)."""

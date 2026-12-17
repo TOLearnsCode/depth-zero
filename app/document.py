@@ -25,10 +25,6 @@ class Part:
     paragraphs: list[str] = field(default_factory=list)
     scriptures: list[str] = field(default_factory=list)
 
-    @property
-    def heading(self) -> str:
-        return KINDS[self.kind]
-
 
 def build_parts(segments: Iterable[Segment], sections: Iterable[Section],
                 markers: Iterable[Marker] = ()) -> list[Part]:

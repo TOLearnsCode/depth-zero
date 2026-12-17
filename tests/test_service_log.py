@@ -57,3 +57,17 @@ def test_starts_clock_on_first_mention():
     log = ServiceLog(None)
     log.mention(item(), now=500)
     assert log.started_at == 500 and log.entries[0].elapsed == 0
+
+
+def test_load_segments_reads_live_and_final_transcripts(tmp_path):
+    import json
+
+    from app.offline import load_segments
+
+    live = tmp_path / "live.transcript.jsonl"
+    live.write_text(json.dumps({"start": 1.0, "end": 3.5, "text": "a"}) + "\n\n")
+    final = tmp_path / "x.final.transcript.jsonl"
+    final.write_text(json.dumps({"t": 4.0, "start": 2.0, "text": "b"}) + "\n"
+                     + json.dumps({"t": 6.0, "text": "c"}) + "\n")
+    assert [(s.start, s.end, s.text) for s in load_segments(live)] == [(1.0, 3.5, "a")]
+    assert [(s.start, s.end) for s in load_segments(final)] == [(2.0, 4.0), (6.0, 6.0)]

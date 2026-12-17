@@ -51,3 +51,17 @@ def test_fragment_needs_content_words(quotes):
         "which is in the house of the Lord, to repair the breaches of the house,"))
     speech = " ".join(norm_words("Good morning church, it's good to be in the house of the Lord."))
     assert quotes._score(verse, speech)[0] == 0
+
+
+def test_precheck_skips_alignment_only_when_it_could_not_match(quotes, monkeypatch):
+    """The cheap substring pre-check must never drop a real quote."""
+    from rapidfuzz import fuzz
+
+    calls = []
+    real = fuzz.partial_ratio_alignment
+    monkeypatch.setattr(fuzz, "partial_ratio_alignment",
+                        lambda *a, **k: calls.append(a) or real(*a, **k))
+    assert quotes._match("the house of the lord", "good morning church the house of the lord") == 0
+    assert calls == []  # stock phrase: no fuzzy alignment needed
+    m = quotes.match("and church remember for god so loved the world that he gave his only begotten son amen")
+    assert refs(m)[0] == "John 3:16" and calls

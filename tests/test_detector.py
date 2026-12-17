@@ -66,3 +66,16 @@ def test_manual_lookup(bible, quotes):
     s = d.parse_manual("rom 8 28-30")
     assert s.reference == "Romans 8:28-30"
     assert d.parse_manual("nonsense") is None
+
+
+def test_detector_from_settings_uses_every_detector_setting(bible):
+    from types import SimpleNamespace
+
+    from app.detector import Detector
+
+    s = SimpleNamespace(quote_min_score=82.0, quote_min_words=6, auto_suggest_threshold=0.7,
+                        suggestion_cooldown_seconds=12.0, semantic_top_k=9)
+    d = Detector.from_settings(bible, s)
+    assert (d.quotes.min_score, d.quotes.min_words) == (82.0, 6)
+    assert (d.suggest_threshold, d.cooldown, d.semantic_top_k) == (0.7, 12.0, 9)
+    assert Detector.from_settings(bible, s, suggest_threshold=0.0).suggest_threshold == 0.0
