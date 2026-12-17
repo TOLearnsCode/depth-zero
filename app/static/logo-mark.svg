@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="56 56 400 400" width="400" height="400" role="img" aria-label="Scripture">
+  <title>Scripture</title>
+  <defs>
+    <linearGradient id="cream" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fbf2de"/>
+      <stop offset="55%" stop-color="#f4e6c8"/>
+      <stop offset="100%" stop-color="#e5d0a6"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f3c567"/>
+      <stop offset="55%" stop-color="#e8b04a"/>
+      <stop offset="100%" stop-color="#d2942f"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <rect x="68" y="160" width="48" height="72" rx="24" fill="url(#gold)"/>
+    <rect x="144" y="134" width="50" height="124" rx="25" fill="url(#gold)"/>
+    <rect x="222" y="76" width="68" height="360" rx="34" fill="url(#cream)"/>
+    <rect x="318" y="134" width="50" height="124" rx="25" fill="url(#gold)"/>
+    <rect x="396" y="160" width="48" height="72" rx="24" fill="url(#gold)"/>
+  </g>
+</svg>
