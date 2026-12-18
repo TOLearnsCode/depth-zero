@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
@@ -267,10 +268,10 @@ def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list
         ".plain.txt": to_text(log.segments, timestamps=False, title=title),
         ".srt": to_srt(log.segments),
         ".vtt": to_vtt(log.segments),
-        ".scriptures.txt": log.to_chapters(),
+        ".scriptures.txt": log.to_scriptures_txt(),
         ".scriptures.csv": log.to_csv(),
         # same shape as the live pipeline's output, for scripts/evaluate.py
-        ".markers.json": json.dumps([[m.t, m.reference] for m in log.markers()]),
+        ".markers.json": json.dumps([asdict(m) for m in log.markers()]),
         ".transcript.jsonl": "".join(
             json.dumps({"t": round(s.end, 2), "start": round(s.start, 2), "text": s.text}) + "\n" for s in log.segments),
     }
@@ -298,7 +299,9 @@ def load_segments(path: Path) -> list[Segment]:
 
 
 def load_markers(path: Path) -> list[Marker]:
-    return [Marker(t, ref) for t, ref in json.loads(Path(path).read_text())]
+    """Read .markers.json: dicts (current), or [t, reference] pairs (older files)."""
+    return [Marker(*m) if isinstance(m, list) else Marker(**m)
+            for m in json.loads(Path(path).read_text())]
 
 
 def post_service(wav: Path, base: Path, detector: Detector, transcribe=None,

@@ -126,9 +126,11 @@ app/
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
   sections.py      parts of the service (word / testimony / announcements / other), spoken
                    cues ("it's testimony time"), testifier-name guessing
-  document.py      service document: only the Word + testimonies (named), txt and docx
+  document.py      service document: only the Word + testimonies (named), txt and docx; no [MM:SS]; confident scriptures
+                   only (said aloud / quoted / sent live), inline once, then a "Scriptures" list with the KJV text per part
   package.py       one dated folder per service ("Transcriptions - Sunday 13 December
-                   2026/": document, Testimonies/, The Word/, Full transcript/, Scriptures/);
+                   2026/": document, Testimonies/, The Word/, Full transcript/, Scriptures/ = "Read or quoted" then
+                   "Possible paraphrases", one entry per reference, + .csv with how_found/group);
                    /api/download.zip and ~/Documents/Service Transcriptions/
   transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
   incremental.py   Intel: low-priority worker process transcribes the growing WAV in ~5 min chunks

@@ -8,7 +8,7 @@
         Full transcript/Full transcript - ....txt          everything, with times
                         Full transcript (plain) - ....txt
                         Subtitles - ....srt / .vtt
-        Scriptures/Scriptures - ....txt / .csv
+        Scriptures/Scriptures - ....txt / .csv   read or quoted, then possible paraphrases
         Recording/Recording - ....wav                      (optional)
         About these files.txt
 """
@@ -43,7 +43,7 @@ class Sources:
     plain: str = ""
     srt: str = ""
     vtt: str = ""
-    scriptures: str = ""  # 'MM:SS Reference' lines
+    scriptures: str = ""  # the tidy list (ServiceLog.to_scriptures_txt)
     scriptures_csv: str = ""
     final: bool = False  # from the whole-recording transcript (else the live one)
     recording: Path | None = None
@@ -147,7 +147,7 @@ def _about(src: Sources, files: dict) -> str:
         "The Word/     the sermon, with the scriptures it mentions." if has_word
         else "The Word/     not marked this service (click 'The Word' when preaching starts).",
         "Full transcript/  everything that was said, with times; subtitles for video.",
-        "Scriptures/   every scripture mentioned, with the time it came up.",
+        "Scriptures/   scriptures read or quoted, then possible paraphrases, with the time each came up.",
     ]
     if any(k.startswith("Recording/") for k in files):
         lines.append("Recording/    the audio of the service.")

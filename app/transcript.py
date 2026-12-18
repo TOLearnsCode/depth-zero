@@ -32,9 +32,16 @@ class Segment:
 
 @dataclass
 class Marker:
-    """A scripture mention to tag inline in the text transcript."""
+    """A scripture mention to tag inline in the text transcript. The service document
+    uses the rest: only `confident` ones appear, with their verse `text` listed at the
+    end of the part. Plain Marker(t, reference) counts as confident, with no text."""
     t: float
     reference: str
+    text: str = ""
+    confident: bool = True  # said aloud, quoted or sent live (not a paraphrase guess)
+    chapter_only: bool = False
+    book: int = 0
+    chapter: int = 0
 
 
 # --------------------------------------------------------------------- subtitles

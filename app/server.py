@@ -571,7 +571,7 @@ class Hub:
         extra = ({f"Timing - {date}.txt": timing.read_text()}
                  if timing and timing.exists() else {})
         return Sources(date, parts, lg.transcript_text(), lg.transcript_text(False),
-                       lg.transcript_srt(), lg.transcript_vtt(), lg.to_chapters(), lg.to_csv(),
+                       lg.transcript_srt(), lg.transcript_vtt(), lg.to_scriptures_txt(), lg.to_csv(),
                        recording=recording, extra=extra)
 
     @staticmethod
