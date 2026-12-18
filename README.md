@@ -61,7 +61,7 @@ After the service:
 
 1. Click **Stop**. The full transcript is written in the background (a few minutes on an
    M-chip Mac, longer on an Intel Mac); keep the app open until it is done.
-2. **Menu → Download folder** for everything (add **+ audio** for the recording). A copy is
+2. **Menu → Download folder** for everything (add **+ recording** for the audio). A copy is
    also kept in `~/Documents/Service Transcriptions/`.
 3. **Menu → Quit Scripture** when you're finished (it waits until the transcript is done).
 4. Next week, use **Menu → New service** before starting.
@@ -228,6 +228,26 @@ also kept on the Mac in `~/Documents/Service Transcriptions/` (change with
 written, and on every download. A second service on the same day gets
 `... (2)`. Anything you add to a folder yourself is left alone. Every file and every
 document title carries the service's date.
+
+### Transcribe a recording on a faster Mac, and the word list
+
+The church iMac is slow; a faster Mac gives a more accurate transcript (for example the M4
+with its own after-service model). On the iMac: **Menu → Download folder → + recording**, and
+copy the zip across. On the fast Mac: **Menu → Transcribe a recording…**, choose the file
+(wav, m4a, mp3, mp4…, up to about 2 GB), check the **service date** (it names the dated
+folder; default today) and an optional title, then **Start transcribing**. It works through the
+whole file at full speed, shows the percentage where the engine can tell, and ends with the same
+folder a service makes (also kept in `~/Documents/Service Transcriptions/`) and a **Download
+folder** button. Nothing is marked, so the document treats everything as the Word unless
+someone said "it's testimony time" out loud. It won't start while listening, while a test is
+playing, or while another transcription runs.
+
+**Menu → Word list…** is one name or word per line (Habakkuk, your pastor's name, "Holy Ghost"),
+saved in `data/words.json` and given to Whisper everywhere: live, the background worker, the
+after-service pass and Transcribe a recording. Lines with numbers, chapter or verse words, or
+anything that looks like a reference are left out (and the dialog says which), so Whisper
+echoing its prompt can never show up as a scripture. The list holds about 40 names. A change
+applies from the next Start listening or transcription.
 
 ### Feeding audio from the desk (or a mic)
 

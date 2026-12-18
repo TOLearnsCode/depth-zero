@@ -220,9 +220,13 @@ class BackgroundProcess:
         self.paused = False
 
     @classmethod
-    def spawn(cls, wav: Path) -> "BackgroundProcess":
-        proc = subprocess.Popen([sys.executable, "-m", "app.incremental", str(wav)],
-                                cwd=Path(__file__).resolve().parent.parent)
+    def spawn(cls, wav: Path, prompt: str = "") -> "BackgroundProcess":
+        """`prompt`: Whisper's prompt (the usual one plus the word list). The worker is a
+        separate process, so it is handed the words rather than reading settings."""
+        cmd = [sys.executable, "-m", "app.incremental", str(wav)]
+        if prompt:
+            cmd += ["--prompt", prompt]
+        proc = subprocess.Popen(cmd, cwd=Path(__file__).resolve().parent.parent)
         return cls(proc)
 
     @property
@@ -248,7 +252,8 @@ class BackgroundProcess:
 
 # ------------------------------------------------------------------ the worker
 
-def run_worker(wav: Path, make_chunker=None, poll_seconds: float = 10.0) -> None:
+def run_worker(wav: Path, make_chunker=None, poll_seconds: float = 10.0,
+               prompt: str | None = None) -> None:
     """Entry point of the background process: work through the growing recording until
     killed. Runs at the lowest priority, with the live (half-cores) thread count."""
     from . import offline
@@ -260,13 +265,15 @@ def run_worker(wav: Path, make_chunker=None, poll_seconds: float = 10.0) -> None
             os.nice(19)
         except OSError:
             pass
+    from . import words
+    prompt = words.effective_prompt() if prompt is None else prompt
     chunker = (make_chunker or offline.make_chunk_transcriber)(t.cpu_threads(live=True), False)
     # progress is saved under the model that really loaded: a backup's chunks are never
     # mixed into another model's transcript (the tail pass finds them by that key)
-    inc = IncrementalTranscriber(wav, chunker, key=offline.state_key(getattr(chunker, "model", None)),
+    inc = IncrementalTranscriber(wav, chunker, key=offline.state_key(getattr(chunker, "model", None), prompt),
                                  chunk_seconds=settings.background_chunk_seconds,
                                  search_seconds=settings.background_search_seconds,
-                                 prompt=settings.whisper_prompt)
+                                 prompt=prompt)
     parent = os.getppid()
     while os.getppid() == parent:  # exit if the app died
         if not inc.advance():
@@ -275,4 +282,6 @@ def run_worker(wav: Path, make_chunker=None, poll_seconds: float = 10.0) -> None
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run_worker(Path(sys.argv[1]))
+    args = sys.argv[1:]
+    given = args[args.index("--prompt") + 1] if "--prompt" in args else None
+    run_worker(Path(args[0]), prompt=given)

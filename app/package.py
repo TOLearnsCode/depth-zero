@@ -48,6 +48,8 @@ class Sources:
     final: bool = False  # from the whole-recording transcript (else the live one)
     recording: Path | None = None
     extra: dict[str, str] = field(default_factory=dict)
+    title: str = ""  # optional, from 'Transcribe a recording': heads the document
+    source_file: str = ""  # the uploaded recording this was made from
 
 
 def folder_name(date: str) -> str:
@@ -60,7 +62,7 @@ def build(src: Sources, out: Path) -> list[str]:
     d = src.date
     files: dict[str, str | bytes | Path] = {}
 
-    title = f"Service — {d}"
+    title = f"Service — {d}" + (f" — {src.title}" if src.title else "")
     files[f"Service document - {d}.txt"] = to_document_text(src.parts, title)
     docx = _try_docx(lambda p: to_docx(src.parts, p, title), out / f"Service document - {d}.docx")
     if docx:
@@ -149,6 +151,11 @@ def _about(src: Sources, files: dict) -> str:
     ]
     if any(k.startswith("Recording/") for k in files):
         lines.append("Recording/    the audio of the service.")
+    if src.source_file:
+        lines += ["", f'Made from the recording "{src.source_file}": its whole length was '
+                      "transcribed in one go, and nobody marked the parts of the service, so "
+                      "the document treats everything as the Word unless someone announced a "
+                      "testimony out loud."]
     lines += ["", "Transcribed from the whole recording after the service (most accurate)."
               if src.final else
               "Transcribed live during the service. A more accurate version is made from the "

@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     translation: str = "KJV"
     log_dir: Path = DATA / "logs"  # one JSON service log per session
     test_dir: Path = DATA / "test"  # the recording picked for 'Test with a recording' (one at a time)
+    # 'Transcribe a recording': uploaded files wait here while they are transcribed (one at a time)
+    transcribe_dir: Path = DATA / "transcribe"
+    upload_max_bytes: int = 2 * 1024**3  # ~2 GB: a 1.5 h 16 kHz WAV is ~170 MB; phone m4a/mp3 are smaller
+    words_path: Path = DATA / "words.json"  # Menu > Word list (app/words.py)
     # one tidy folder per service ("Transcriptions - Sunday 13 December 2026"),
     # refreshed after Stop and on every download
     export_dir: Path = Path.home() / "Documents" / "Service Transcriptions"
@@ -89,6 +93,10 @@ class Settings(BaseSettings):
     semantic_top_k: int = 5
     semantic_floor: float = 0.55  # cosine sim mapped to confidence 0
     semantic_ceiling: float = 0.85  # cosine sim mapped to confidence 1
+    # A paraphrase is only suggested when its verse beats the next-best verse by this much.
+    # Measured on two real services (18 Dec 2026): generic praise/thanks talk never cleared
+    # 0.045 (64 windows, all wrong), while 26 of 28 real paraphrases cleared 0.05.
+    semantic_min_margin: float = 0.05
     quote_min_score: float = 80.0  # rapidfuzz partial_ratio cut-off
     quote_min_words: int = 5
     auto_suggest_threshold: float = 0.60  # highlight in operator panel

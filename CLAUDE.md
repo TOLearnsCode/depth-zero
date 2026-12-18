@@ -134,6 +134,15 @@ app/
   incremental.py   Intel: low-priority worker process transcribes the growing WAV in ~5 min chunks
                    (cut at quiet points, same model/beam 5) into <start>.partial.json(l); paused
                    (SIGSTOP) while live lags; Stop then only does the tail (falls back to whole file)
+  words.py         Menu > Word list: data/words.json (`settings.words_path`), one name per line; `parse()` drops lines
+                   with digits/spelled-out numbers/chapter-verse words or that the reference spotter reads as a
+                   reference, caps the list (`MAX_CHARS`), `effective_prompt()` = `whisper_prompt` + the words.
+                   Used by LiveStepper, incremental worker (passed as `--prompt`), offline pass, Transcribe a
+                   recording; `offline.state_key` hashes it so saved background progress is not reused when it changes
+  recording_job.py Menu > Transcribe a recording helpers: service date (X-Date, default today, no future), dated
+                   label, size message, `guess_sections()` (all Word unless spoken cues). The worker is
+                   `Hub._job_worker` in server.py: upload -> `settings.transcribe_dir` -> `post_service` (no incremental
+                   pass, progress callback) -> `save_folder` into export_dir; upload deleted afterwards
   testrun.py       "Test with a recording": upload filename checks + the timing summary text;
                    audio.py FileAudioSource is the mic's twin that plays a file at real speed
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
@@ -167,7 +176,9 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
   2. **Quote** (rapidfuzz `partial_ratio` against verses, prefiltered by rare-word
      inverted index) -> confidence = score/100, scaled.
   3. **Paraphrase** (cosine similarity from FAISS on bge-small embeddings)
-     -> confidence mapped from similarity via `semantic_floor`/`semantic_ceiling`.
+     -> confidence mapped from similarity via `semantic_floor`/`semantic_ceiling`. Only the best
+     verse, and only if it beats the next-best by `semantic_min_margin` (generic praise talk is
+     equally close to many psalms; a real paraphrase isn't).
 -> candidates merged per verse (max + small bonus when signals agree)
 -> pushed to operator panel over WebSocket. Above `auto_suggest_threshold` they
    are highlighted; nothing goes on screen until the operator clicks **Send live**
@@ -186,6 +197,13 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    `scripts/transcribe_file.py` does the same for any other recording.
    On Intel, `app/incremental.py` already transcribed most of it during the service
    (`SCRIPTURE_BACKGROUND_TRANSCRIBE`, on by default), so the final transcript is ready minutes after Stop.
+-> Menu > "Transcribe a recording…" (`POST /api/transcribe/start`: raw body up to `upload_max_bytes` ~2 GB, X-Filename,
+   X-Date, X-Title; `hub.job` idle|uploading|running|done|error, `transcribe` in state + WebSocket; zip at
+   `/api/transcribe/download.zip`) runs the whole file through the after-service path at full speed (final model chain,
+   backups, MLX progress via its tqdm bar, faster-whisper via segment ends) into the same dated folder, one at a
+   time, refused while listening / testing / the service's own final transcript. Menu > Download > "+ recording" is
+   `/api/download.zip?audio=true`, how the iMac hands its recording to the faster Mac.
+-> Menu > "Word list…" (`GET|PUT /api/words`) feeds Whisper's initial prompt on every path; never verse references.
 -> Menu > "Test with a recording…" plays an uploaded file (data/test/, one at a time) through this
    same pipeline via `FileAudioSource` (same windows, recorder sink, skip-ahead and governor as
    the mic), marked TEST in the log, document and folder name ("Transcriptions - TEST - <date>").

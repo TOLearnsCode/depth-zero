@@ -425,7 +425,7 @@ class FakeBG:
 def test_hub_starts_the_worker_with_the_recording_on_intel(tmp_path, intel, monkeypatch):
     import time as _t
     spawned = []
-    monkeypatch.setattr(BackgroundProcess, "spawn", classmethod(lambda cls, wav: spawned.append(wav) or FakeBG([])))
+    monkeypatch.setattr(BackgroundProcess, "spawn", classmethod(lambda cls, wav, prompt="": spawned.append(wav) or FakeBG([])))
     monkeypatch.setattr(settings, "fake_transcriber", False)
     monkeypatch.setattr(settings, "record_audio", True)
     hub = server.Hub()

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import tempfile
 import threading
 import time
@@ -30,14 +31,16 @@ from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
 from .access import is_local, origin_ok
-from . import backgrounds, sound
+from . import backgrounds, sound, words
 from .audio import AudioWindows, FileAudioSource, InputLost, rms
 from .bible import Bible
 from .config import settings
 from .detector import Detector, Suggestion
 from .document import build_parts, to_document_text, to_docx
 from .package import Sources, safe, save_folder, zip_folder
-from .offline import FINAL_SUFFIXES, load_markers, load_segments, post_service, transcribe_with_settings
+from .offline import (FINAL_SUFFIXES, load_markers, load_segments, post_service,
+                      transcribe_with_settings)
+from . import recording_job
 from .incremental import BackgroundProcess, LiveGovernor, state_path_for
 from .recorder import WavRecorder
 from .sections import KINDS, Section
@@ -48,6 +51,10 @@ from .transcribe import FakeTranscriber, LiveStepper
 log = logging.getLogger("scripture")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 STATIC = Path(__file__).parent / "static"
+
+
+class NoSpeech(Exception):
+    """The whole recording came back without a word in it."""
 
 
 class Hub:
@@ -93,6 +100,13 @@ class Hub:
         self.sound_error: dict | None = None  # {"code", "message"} until the next Start
         self.sound_test: sound.SoundTest | None = None  # the 5-second 'Test sound'
         self._run_done = threading.Event()  # set when the current pipeline run ends
+        # 'Transcribe a recording': one uploaded file at a time, idle|uploading|running|done|error
+        self.job: dict = {"state": "idle"}
+        self._job_lock = threading.Lock()
+        self._job_thread: threading.Thread | None = None
+        self._job_dir: Path | None = None  # the finished folder (never sent to the panel)
+
+    job_transcribe = None  # override (tests): (path, progress) -> segments
 
     # ---------------------------------------------------------------- sending
 
@@ -136,6 +150,7 @@ class Hub:
             "sections": self.log.sections.to_list(),
             "test": self.test_public(),
             "sound": self.sound_info(),
+            "transcribe": self.job_public(),
         }
 
     # ------------------------------------------------------------ sound status
@@ -349,7 +364,7 @@ class Hub:
                         self.sound_choice.index, settings.sample_rate, settings.window_seconds,
                         settings.hop_seconds, sink=self._record, silence_rms=settings.silence_rms)
                 windows = iter(audio)
-            stepper = LiveStepper(transcriber, settings.whisper_prompt)
+            stepper = LiveStepper(transcriber, words.effective_prompt())
             last_level = 0.0
             for window in windows:
                 if self._stop.is_set():
@@ -410,7 +425,7 @@ class Hub:
         if not settings.background_transcribe or settings.fake_transcriber or t.engine() != "faster":
             return
         try:
-            self.bg = BackgroundProcess.spawn(wav)
+            self.bg = BackgroundProcess.spawn(wav, words.effective_prompt())
             atexit.register(self.stop_background)  # never leave a paused worker behind
         except OSError:
             log.exception("could not start the background transcript")
@@ -638,7 +653,95 @@ class Hub:
             return "It's still listening. Press Stop first."
         if self.post["state"] == "running" or self._post_queue:
             return "The final transcript is still being made. Wait until it says done."
+        if self.job["state"] in ("uploading", "running"):
+            return "A recording is being transcribed. Wait until it says done."
         return None
+
+    # ------------------------------------------------- transcribe a recording
+
+    def reserve_job(self) -> str | None:
+        """Take the one place for 'Transcribe a recording' (before copying a big file), or say
+        why not. Like a test, it uses the whole machine: not over a service, a test or the
+        service's own final transcript, and never two at once."""
+        with self._job_lock:
+            if self.job["state"] in ("uploading", "running"):
+                return "Another recording is already being transcribed. Wait until it says done."
+            if self.listening:
+                return "It's still listening. Press Stop first."
+            if self.post["state"] == "running" or self._post_queue:
+                return "The final transcript is still being made. Wait until it says done."
+            self.job = {"state": "uploading"}
+            return None
+
+    def release_job(self) -> None:
+        with self._job_lock:
+            if self.job["state"] == "uploading":
+                self.job = {"state": "idle"}
+
+    def start_job(self, wav: Path, day, title: str, name: str) -> None:
+        """The upload is saved: transcribe the whole file in the background."""
+        self.job = {"state": "running", "file": name, "date": recording_job.day_label(day),
+                    "title": title, "percent": None, "started_at": time.time(),
+                    "folder": None, "error": None, "note": None}
+        self._job_dir = None
+        self._job_changed()
+        self._job_thread = threading.Thread(target=self._job_worker, args=(wav, day, title, name),
+                                            daemon=True, name="transcribe-recording")
+        self._job_thread.start()
+
+    def job_public(self) -> dict:
+        j = self.job
+        out = {k: v for k, v in j.items() if k != "path"}
+        if j["state"] == "done":
+            out["download"] = "/api/transcribe/download.zip"
+        return out
+
+    def _job_changed(self) -> None:
+        self.from_thread(self.to_operators({"type": "transcribe", "transcribe": self.job_public()}))
+
+    def _job_progress(self, fraction: float) -> None:
+        percent = max(0, min(100, int(fraction * 100)))
+        if self.job.get("percent") != percent:
+            self.job["percent"] = percent
+            self._job_changed()
+
+    def _job_worker(self, wav: Path, day, title: str, name: str) -> None:
+        label = recording_job.day_label(day)
+        work = Path(tempfile.mkdtemp(prefix="work-", dir=settings.transcribe_dir))
+        try:
+            def transcribe(path):
+                segments = (self.job_transcribe(path, self._job_progress) if self.job_transcribe
+                            else transcribe_with_settings(path, incremental=False,
+                                                          progress=self._job_progress))
+                if not any(s.text.strip() for s in segments):
+                    raise NoSpeech()
+                return segments
+            heading = f"{title or 'Service transcript'} — {label}"
+            files = post_service(wav, work / "final", self.detector.fresh(), transcribe, heading)
+            sections = recording_job.guess_sections(load_segments(files[".transcript.jsonl"]))
+            src = self._final_sources(files, sections, label, None)
+            src.title, src.source_file = title, name
+            note = files[".model.txt"].read_text().strip() if ".model.txt" in files else None
+            if note:
+                src.extra["Transcribed with a backup model.txt"] = note + "\n"
+            service_id = f"upload-{day.isoformat()}-{wav.stem}"
+            folder = self._export(src, service_id) or save_folder(src, Path(tempfile.mkdtemp()), service_id)
+            self._job_dir = folder
+            self.job.update(state="done", folder=folder.name, percent=100, note=note)
+            log.info("recording transcribed: %s", folder)
+        except NoSpeech:
+            self.job.update(state="error", error="No speech was found in that recording. "
+                            "Is it the right file, and is the sound on it?")
+        except ImportError as e:
+            self.job.update(state="error", error=f"Speech engine not installed ({e}). Run: pip install "
+                            "-r requirements-mac.txt (M-chip) or requirements-intel.txt (Intel)")
+        except Exception as e:  # noqa: BLE001
+            log.exception("transcribing the uploaded recording failed")
+            self.job.update(state="error", error=f"{type(e).__name__}: {e}")
+        finally:
+            wav.unlink(missing_ok=True)
+            shutil.rmtree(work, ignore_errors=True)
+            self._job_changed()
 
     def _stop_load(self) -> None:
         if self._load:
@@ -1088,6 +1191,110 @@ async def api_test_start(request: Request):
     os.replace(part, dest)
     error = hub.start_test(dest)
     return {"ok": True} if error is None else {"ok": False, "error": error}
+
+
+# ------------------------------------------------- transcribe a recording
+# Menu > Transcribe a recording: a file copied from another Mac (the church iMac's recording),
+# transcribed whole at full speed into the dated folder a normal service makes. Same upload
+# style as /api/test/start (raw body, name in X-Filename), plus X-Date (YYYY-MM-DD, default
+# today) and X-Title (optional); both URL-encoded. Up to settings.upload_max_bytes.
+
+NOT_A_RECORDING = ("That isn't a recording Scripture can read. Choose a .wav, .m4a, .mp3, .mp4 "
+                   "or similar audio or video file.")
+
+
+def _job_error(status: int, text: str) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": text}, status_code=status)
+
+
+@app.post("/api/transcribe/start")
+async def api_transcribe_start(request: Request):
+    name = unquote(request.headers.get("x-filename", ""))
+    dest = upload_path(settings.transcribe_dir, name)
+    if dest is None:
+        return {"ok": False, "error": NOT_A_RECORDING}
+    try:
+        day = recording_job.parse_day(unquote(request.headers.get("x-date", "")))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    title = " ".join(unquote(request.headers.get("x-title", "")).split())[:120]
+    cap = settings.upload_max_bytes
+    try:
+        if int(request.headers.get("content-length") or 0) > cap:
+            return _job_error(413, recording_job.too_big_message(cap))
+    except ValueError:
+        pass
+    reason = hub.reserve_job()  # before copying a big file
+    if reason:
+        return {"ok": False, "error": reason}
+    part = dest.with_name(dest.name + ".part")
+    try:
+        settings.transcribe_dir.mkdir(parents=True, exist_ok=True)
+        for old in settings.transcribe_dir.iterdir():  # leftovers of a crash: one at a time
+            if old.is_file():
+                old.unlink(missing_ok=True)
+            elif old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+        size = 0
+        with part.open("wb") as f:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > cap:
+                    part.unlink(missing_ok=True)
+                    hub.release_job()
+                    return _job_error(413, recording_job.too_big_message(cap))
+                f.write(chunk)
+        if not size:
+            part.unlink(missing_ok=True)
+            hub.release_job()
+            return {"ok": False, "error": "That file is empty."}
+        os.replace(part, dest)
+    except BaseException:  # a dropped connection, a full disk: free the slot, then re-raise
+        part.unlink(missing_ok=True)
+        hub.release_job()
+        raise
+    hub.start_job(dest, day, title, dest.name)
+    return {"ok": True}
+
+
+@app.get("/api/transcribe/download.zip")
+def api_transcribe_download():
+    """The finished folder ('Transcriptions - Sunday 13 December 2026') as a zip."""
+    folder = hub._job_dir
+    if hub.job["state"] != "done" or not folder or not Path(folder).is_dir():
+        return PlainTextResponse("Nothing transcribed yet", status_code=404)
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    zip_folder(folder, Path(tmp), skip_audio=True)
+    return FileResponse(tmp, media_type="application/zip", filename=Path(folder).name + ".zip",
+                        background=BackgroundTask(os.unlink, tmp))
+
+
+# ------------------------------------------------------------- word list
+# Menu > Word list: names Whisper should spell right (app/words.py). Applies from the next
+# Start listening or transcription.
+
+class WordsBody(BaseModel):
+    text: str = ""
+
+
+def _words_payload(text: str, parsed) -> dict:
+    return {"text": text, "kept": parsed.kept,
+            "dropped": [{"line": d.line, "reason": d.reason} for d in parsed.dropped],
+            "too_many": parsed.too_many, "max_chars": words.MAX_CHARS,
+            "max_line_words": words.MAX_LINE_WORDS}
+
+
+@app.get("/api/words")
+def api_words():
+    text = words.load_text()
+    return _words_payload(text, words.parse(text))
+
+
+@app.put("/api/words")
+def api_words_save(body: WordsBody):
+    parsed = words.save(body.text)
+    return {"ok": True, **_words_payload(body.text, parsed)}
 
 
 # ------------------------------------------------- /display backgrounds

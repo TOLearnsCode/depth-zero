@@ -17,6 +17,8 @@ def _export_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "export_dir", tmp_path / "exports")
     monkeypatch.setattr(settings, "test_dir", tmp_path / "test-recordings")
     # ...nor save a ProPresenter connection into the real data/ folder.
+    monkeypatch.setattr(settings, "transcribe_dir", tmp_path / "transcribe-uploads")
+    monkeypatch.setattr(settings, "words_path", tmp_path / "words.json")
     monkeypatch.setattr(settings, "propresenter_config_path", tmp_path / "propresenter.json")
     monkeypatch.setattr(settings, "backgrounds_dir", tmp_path / "backgrounds")
     monkeypatch.setattr(settings, "display_config_path", tmp_path / "display.json")

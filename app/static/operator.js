@@ -17,7 +17,7 @@ function handle(m) {
       $("transcript").textContent = m.transcript;
       $("threshold").textContent = m.threshold.toFixed(2);
       renderSuggestions(); renderLive(m.live); renderStatus(m.status); renderListening(); renderLog();
-      renderPost(m.post); renderSections(); renderDate(); renderTest(); renderSound(m.sound);
+      renderPost(m.post); renderSections(); renderDate(); renderTest(); renderSound(m.sound); renderJob(m.transcribe);
       break;
     case "background": if (bgDlg.open) loadBackgrounds(); break;  // another tab changed it
     case "sections": state.sections = m.sections; renderSections(); break;
@@ -43,6 +43,7 @@ function handle(m) {
     }
     case "post": renderPost(m.post); break;
     case "test": state.test = m.test; renderTest(); break;
+    case "transcribe": renderJob(m.transcribe); break;
     case "level": {
       const pct = Math.min(100, m.rms * 1500) + "%";
       $("level").style.width = pct;
@@ -259,7 +260,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("click", (e) => {
   const menu = $("export-menu");
   if (!menu || !menu.open) return;
-  if (!menu.contains(e.target) || e.target.closest("a, #reset, #test-open, #sound-open, #bg-open")) menu.open = false;
+  if (!menu.contains(e.target) || e.target.closest("a, #reset, #test-open, #sound-open, #bg-open, #job-open, #words-open")) menu.open = false;
 });
 
 (function initTheme() {
@@ -419,6 +420,82 @@ $("test-start").onclick = async () => {
   $("test-start").disabled = false;
   if (!r.ok) { testMsg(r.error, "bad"); return; }
   testMsg("Test started. It plays at normal speed; press Stop test to end it early.", "ok");
+};
+
+// ---- Menu > Transcribe a recording…: a copied file is transcribed whole, at full speed
+// (POST /api/transcribe/start: raw body, X-Filename, X-Date YYYY-MM-DD, X-Title; all URL-encoded)
+const jobDlg = $("job-dialog");
+let job = null, jobTimer = null;
+function jobMsg(text, kind) { const el = $("job-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function today() { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function jobText(j) {
+  if (!j || j.state === "idle") return "";
+  if (j.state === "uploading") return "Copying the recording… a long one takes a moment.";
+  if (j.state === "running") {
+    const secs = Math.max(0, Math.round(Date.now() / 1000 - j.started_at));
+    return j.percent == null ? `Transcribing… ${minSec(secs)} so far. A long recording can take a while.`
+                             : `Transcribing… ${j.percent}% (${minSec(secs)} so far)`;
+  }
+  if (j.state === "done") return `Done: Transcriptions - ${j.date}. It is saved in your Service Transcriptions folder too.` + (j.note ? " " + j.note : "");
+  return j.error || "That didn't work.";
+}
+function renderJob(j) {
+  job = j;
+  const running = !!j && (j.state === "running" || j.state === "uploading");
+  $("job-progress").textContent = jobText(j);
+  $("job-progress").className = "pp-msg " + (j && j.state === "error" ? "bad" : j && j.state === "done" ? "ok" : "");
+  $("job-start").disabled = running;
+  $("job-download").hidden = !(j && j.state === "done");
+  clearInterval(jobTimer);
+  if (j && j.state === "running") jobTimer = setInterval(() => { $("job-progress").textContent = jobText(job); }, 1000);
+}
+$("job-open").onclick = () => {
+  $("export-menu").open = false; jobMsg("");
+  if (!$("job-date").value) $("job-date").value = today();
+  renderJob(job); jobDlg.showModal();
+};
+$("job-start").onclick = async () => {
+  const file = $("job-file").files[0];
+  if (!file) { jobMsg("Choose a recording first (.wav, .m4a, .mp3 or .mp4).", "bad"); return; }
+  const date = $("job-date").value;
+  if (!date) { jobMsg("Choose the date of the service.", "bad"); return; }
+  $("job-start").disabled = true;
+  jobMsg("Copying the recording… a long one takes a moment.");
+  const r = await fetch("/api/transcribe/start", { method: "POST", body: file, headers: {
+    "X-Filename": encodeURIComponent(file.name), "X-Date": encodeURIComponent(date),
+    "X-Title": encodeURIComponent($("job-title").value.trim()), "Content-Type": "application/octet-stream" },
+  }).then((x) => x.json()).catch(() => ({ ok: false, error: "The app didn't answer." }));
+  if (!r.ok) { $("job-start").disabled = false; jobMsg(r.error, "bad"); return; }
+  jobMsg("Started. You can close this window; it keeps going. Open it again to see how far it is.", "ok");
+};
+
+// ---- Menu > Word list…: names Whisper should spell right (app/words.py; /api/words)
+const wordsDlg = $("words-dialog");
+function wordsMsg(text, kind) { const el = $("words-msg"); el.textContent = text || ""; el.className = "pp-msg " + (kind || ""); }
+function wordsReport(r) {
+  const lines = [];
+  if (r.dropped.length) lines.push("Left out, so a verse can't be heard by mistake: "
+    + r.dropped.map((d) => `“${d.line}” (${d.reason})`).join("; ") + ".");
+  if (r.too_many.length) lines.push(`No room for: ${r.too_many.join(", ")}. The list holds about ${r.max_chars} letters, and the top of the list is used first.`);
+  return lines.join(" ");
+}
+$("words-open").onclick = async () => {
+  $("export-menu").open = false; wordsMsg("");
+  const r = await api("/api/words").catch(() => null);
+  if (!r) { wordsMsg("The app didn't answer.", "bad"); wordsDlg.showModal(); return; }
+  $("words-text").value = r.text;
+  $("words-limit").textContent = `One word or name per line. Keep it short: about ${r.max_chars} letters in all (roughly 40 names), each ${r.max_line_words} words or fewer. No numbers: a line with a number, or a chapter or verse, is left out.`;
+  const note = wordsReport(r);
+  if (note) wordsMsg(note, "warn");
+  wordsDlg.showModal();
+};
+$("words-save").onclick = async () => {
+  const r = await fetch("/api/words", { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: $("words-text").value }) }).then((x) => x.json()).catch(() => null);
+  if (!r || !r.ok) { wordsMsg("The app didn't answer.", "bad"); return; }
+  const note = wordsReport(r);
+  wordsMsg(`Saved ${r.kept.length} word${r.kept.length === 1 ? "" : "s"}. It applies from the next Start listening or transcription.` + (note ? " " + note : ""),
+           note ? "warn" : "ok");
 };
 
 // ---- Menu > Display background… (app/backgrounds.py; /api/backgrounds)
