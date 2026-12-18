@@ -13,7 +13,7 @@ from app.detector import Detector
 from app.document import build_parts
 from app.package import Sources, safe, save_folder, zip_folder
 from app.service_log import ServiceLog
-from app.transcript import Segment
+from app.transcript import Marker, Segment
 
 from .test_sections import _service
 
@@ -137,3 +137,26 @@ def test_folder_saved_after_stop(bible, quotes, tmp_path):
     assert any(t.startswith("The Word/") for t in tree)
     assert any(t.startswith("Recording/") for t in tree)
     assert "whole recording" in (out / "About these files.txt").read_text()
+
+
+def test_part_files_and_scriptures_folder_are_tidy(tmp_path):
+    from docx import Document
+    segs, sections, _ = _service()
+    marks = [Marker(310, "Romans 8:28", "And we know that all things work together for good",
+                    book=45, chapter=8),
+             Marker(315, "Psalm 23:1", "The LORD is my shepherd", confident=False, book=19, chapter=23)]
+    log = ServiceLog(None)
+    log.start(now=0)
+    log.mention({"key": "45008028", "reference": "Romans 8:28", "text": "And we know", "confidence": 0.97,
+                 "sources": ["reference"], "book": 45, "chapter": 8}, now=310)
+    log.mention({"key": "19023001", "reference": "Psalm 23:1", "text": "The LORD is my shepherd",
+                 "confidence": 0.7, "sources": ["paraphrase"], "book": 19, "chapter": 23}, now=315)
+    src = Sources(DATE, build_parts(segs, sections, marks), scriptures=log.to_scriptures_txt(),
+                  scriptures_csv=log.to_csv())
+    out = save_folder(src, tmp_path, "svc1")
+    word = "\n".join(p.text for p in Document(str(out / f"The Word/The Word - {DATE}.docx")).paragraphs)
+    assert "Psalm" not in word and "[Romans 8:28]" in word and "Romans 8:28 — And we know" in word
+    assert "Psalm" not in (out / f"Service document - {DATE}.txt").read_text()
+    txt = (out / f"Scriptures/Scriptures - {DATE}.txt").read_text()
+    assert "Read or quoted" in txt and "Possible paraphrases" in txt and "Psalm 23:1" in txt
+    assert "how_found,group" in (out / f"Scriptures/Scriptures - {DATE}.csv").read_text().splitlines()[0]

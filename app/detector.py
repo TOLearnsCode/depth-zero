@@ -51,7 +51,8 @@ class Detector:
     def __init__(self, bible: Bible, quotes: QuoteMatcher | None = None, semantic=None,
                  *, suggest_threshold: float = 0.6, cooldown: float = 20.0,
                  quote_context_words: int = 40, reference_context_words: int = 14,
-                 semantic_context_words: int = 25, semantic_top_k: int = 5):
+                 semantic_context_words: int = 25, semantic_top_k: int = 5,
+                 semantic_min_margin: float = 0.0):
         self.bible = bible
         self.quotes = quotes or QuoteMatcher(bible)
         self.semantic = semantic
@@ -60,6 +61,7 @@ class Detector:
         self.cooldown = cooldown
         self.quote_context_words = quote_context_words
         self.semantic_top_k = semantic_top_k
+        self.semantic_min_margin = semantic_min_margin
         self.reference_context_words = reference_context_words
         self.semantic_context_words = semantic_context_words
         self.recent_words: deque[str] = deque(maxlen=quote_context_words)
@@ -74,7 +76,8 @@ class Detector:
         return cls(bible, QuoteMatcher(bible, s.quote_min_score, s.quote_min_words), semantic,
                    suggest_threshold=(s.auto_suggest_threshold if suggest_threshold is None
                                       else suggest_threshold),
-                   cooldown=s.suggestion_cooldown_seconds, semantic_top_k=s.semantic_top_k)
+                   cooldown=s.suggestion_cooldown_seconds, semantic_top_k=s.semantic_top_k,
+                   semantic_min_margin=s.semantic_min_margin)
 
     def fresh(self) -> "Detector":
         """A new detector with the same Bible/matchers/settings and empty state (for
@@ -84,7 +87,8 @@ class Detector:
                         quote_context_words=self.quote_context_words,
                         reference_context_words=self.reference_context_words,
                         semantic_context_words=self.semantic_context_words,
-                        semantic_top_k=self.semantic_top_k)
+                        semantic_top_k=self.semantic_top_k,
+                        semantic_min_margin=self.semantic_min_margin)
 
     def reset(self) -> None:
         self.spotter.reset()
@@ -126,11 +130,18 @@ class Detector:
     def _semantic_suggestions(self, text: str, now: float) -> list[Suggestion]:
         if not self.semantic:
             return []
-        out = []
-        for m in self.semantic.match(text, k=self.semantic_top_k):
-            conf = m.confidence + (CHAPTER_CONTEXT_BONUS if self._in_context_chapter(m.verse, now) else 0)
-            out.append(_from_verses([m.verse], conf, "paraphrase", text))
-        return out
+        # Only the best verse, and only when it stands clearly ahead of the next one. Generic
+        # church talk ("praise the Lord, give thanks") is about as close to a dozen psalms at
+        # once; a real paraphrase of one verse is much closer to that verse than to any other.
+        matches = self.semantic.match(text, k=max(2, self.semantic_top_k))
+        if not matches:
+            return []
+        best = matches[0]
+        runner_up = matches[1].similarity if len(matches) > 1 else 0.0
+        if best.similarity - runner_up < self.semantic_min_margin:
+            return []
+        conf = best.confidence + (CHAPTER_CONTEXT_BONUS if self._in_context_chapter(best.verse, now) else 0)
+        return [_from_verses([best.verse], conf, "paraphrase", text)]
 
     # --------------------------------------------------------------------- main
 

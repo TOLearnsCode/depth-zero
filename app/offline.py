@@ -3,10 +3,12 @@ punctuation and accuracy than the live 6-second windows), then find the scriptur
 in the finished transcript and write text / subtitle / scripture-timestamp files."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import re
+from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
@@ -19,16 +21,21 @@ log = logging.getLogger("scripture")
 
 
 def transcribe_full(path: str | Path, model: str, language: str = "en",
-                    prompt: str = "", engine: str = "mlx", threads: int = 0) -> list[Segment]:
-    """Whole-file Whisper transcription: MLX (Apple Silicon) or faster-whisper (CPU)."""
+                    prompt: str = "", engine: str = "mlx", threads: int = 0,
+                    progress=None) -> list[Segment]:
+    """Whole-file Whisper transcription: MLX (Apple Silicon) or faster-whisper (CPU).
+    `progress(fraction 0..1)` is called as it goes, where the engine allows."""
     if engine == "faster":
-        return _transcribe_full_faster(path, model, language, prompt, threads)
+        return _transcribe_full_faster(path, model, language, prompt, threads, progress)
     import mlx_whisper  # lazy
 
-    result = mlx_whisper.transcribe(
-        str(path), path_or_hf_repo=model, language=language,
-        initial_prompt=prompt or None, condition_on_previous_text=True, verbose=None,
-    )
+    # decode here (PyAV, no ffmpeg needed) unless it is a plain WAV, which mlx reads itself
+    audio = str(path) if str(path).lower().endswith(".wav") else _decode(path)
+    with _mlx_progress(progress):
+        result = mlx_whisper.transcribe(
+            audio, path_or_hf_repo=model, language=language,
+            initial_prompt=prompt or None, condition_on_previous_text=True, verbose=None,
+        )
     return clean_segments(
         Segment(float(s["start"]), float(s["end"]), s["text"].strip())
         for s in result.get("segments", [])
@@ -36,20 +43,65 @@ def transcribe_full(path: str | Path, model: str, language: str = "en",
     )
 
 
+def _decode(path):
+    from .audio import load_audio
+    return load_audio(str(path))
+
+
+@contextlib.contextmanager
+def _mlx_progress(progress):
+    """mlx_whisper has no progress hook, but it draws a tqdm bar over the audio's frames:
+    watch that. Anything unexpected (another mlx_whisper version) just means no percentage."""
+    if progress is None:
+        yield
+        return
+    try:
+        import importlib
+        # (mlx_whisper's __init__ shadows the submodule with the function of the same name)
+        mt = importlib.import_module("mlx_whisper.transcribe")
+        real = mt.tqdm
+        base = real.tqdm
+
+        class Watched(base):
+            def update(self, n=1):
+                out = super().update(n)
+                try:
+                    if self.total:
+                        progress(min(1.0, self.n / self.total))
+                except Exception:  # noqa: BLE001
+                    pass
+                return out
+        mt.tqdm = type("tqdm", (), {"tqdm": Watched})
+    except Exception:  # noqa: BLE001
+        yield
+        return
+    try:
+        yield
+    finally:
+        mt.tqdm = real
+
+
 def _transcribe_full_faster(path, model: str, language: str, prompt: str,
-                            threads: int) -> list[Segment]:
+                            threads: int, progress=None) -> list[Segment]:
     from faster_whisper import WhisperModel  # lazy
 
     m = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
     # beam search for accuracy; the voice-activity filter skips silence and most music,
     # which is faster and stops Whisper inventing words during the band. It needs
     # onnxruntime, which has no build for macOS before 10.15: without it, transcribe all.
-    segments, _ = m.transcribe(
+    segments, info = m.transcribe(
         str(path), language=language, initial_prompt=prompt or None,
         condition_on_previous_text=True, beam_size=5, vad_filter=_has("onnxruntime"),
     )
+    total = float(getattr(info, "duration", 0) or 0)
+
+    def watched():
+        for s in segments:
+            if progress and total:
+                progress(min(1.0, float(s.end) / total))
+            yield s
     return clean_segments(Segment(float(s.start), float(s.end), s.text.strip())
-                          for s in segments if s.no_speech_prob < 0.8)
+                          for s in watched() if s.no_speech_prob < 0.8)
 
 
 def _has(module: str) -> bool:
@@ -69,12 +121,15 @@ def _tagged(segments, model: str, backup: bool) -> Segments:
     return out
 
 
-def state_key(model: str | None = None) -> str:
+def state_key(model: str | None = None, prompt: str | None = None) -> str:
     """Identifies what a saved background transcript was made with: progress made with
-    another model, language or prompt is not reused. `model` defaults to the first choice."""
+    another model, language or prompt (the usual prompt plus the word list) is not reused.
+    `model` defaults to the first choice, `prompt` to the current one."""
     from . import transcribe as t
+    from . import words
     from .config import settings
-    prompt = hashlib.sha1(settings.whisper_prompt.encode()).hexdigest()[:8]
+    prompt = hashlib.sha1((words.effective_prompt() if prompt is None else prompt).encode()
+                          ).hexdigest()[:8]
     return f"v1|{model or t.final_model()}|{settings.whisper_language}|{prompt}|beam5"
 
 
@@ -125,6 +180,7 @@ def _transcribe_incremental(path) -> Segments | None:
     it (then the caller does the whole file with one model: two models never share a
     transcript)."""
     from . import transcribe as t
+    from . import words
     from .config import settings
     from .incremental import IncrementalTranscriber
 
@@ -146,18 +202,21 @@ def _transcribe_incremental(path) -> Segments | None:
     inc = IncrementalTranscriber(path, chunker, key=state_key(model),
                                  chunk_seconds=settings.background_chunk_seconds,
                                  search_seconds=settings.background_search_seconds,
-                                 prompt=settings.whisper_prompt)
+                                 prompt=words.effective_prompt())
     inc.advance(final=True)
     return _tagged(clean_segments(inc.segments), model, i > 0)
 
 
-def transcribe_with_settings(path) -> Segments:
+def transcribe_with_settings(path, incremental: bool = True, progress=None) -> Segments:
     """Whole-recording pass with this machine's engine and after-service model, falling
     back to the next backup model if one can't be loaded. On Intel with a background
-    transcript from the service, only the unfinished tail is transcribed."""
+    transcript from the service, only the unfinished tail is transcribed (`incremental`;
+    a recording uploaded from elsewhere has none). `progress(fraction)` is called as the
+    transcript grows, when the engine can tell. The prompt is the usual one plus the word list."""
     from . import transcribe as t
+    from . import words
     from .config import settings
-    if settings.background_transcribe and t.engine() == "faster":
+    if incremental and settings.background_transcribe and t.engine() == "faster":
         try:
             segments = _transcribe_incremental(path)
             if segments is not None:
@@ -168,7 +227,8 @@ def transcribe_with_settings(path) -> Segments:
             log.exception("background transcript unusable; transcribing the whole recording")
     threads = t.cpu_threads(live=False)
     segs, _, model, backup = t.load_first(t.final_chain(), lambda eng, m: transcribe_full(
-        path, m, settings.whisper_language, settings.whisper_prompt, eng, threads))
+        path, m, settings.whisper_language, words.effective_prompt(), eng, threads,
+        **({"progress": progress} if progress else {})))
     return _tagged(segs, model, backup)
 
 
@@ -208,10 +268,10 @@ def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list
         ".plain.txt": to_text(log.segments, timestamps=False, title=title),
         ".srt": to_srt(log.segments),
         ".vtt": to_vtt(log.segments),
-        ".scriptures.txt": log.to_chapters(),
+        ".scriptures.txt": log.to_scriptures_txt(),
         ".scriptures.csv": log.to_csv(),
         # same shape as the live pipeline's output, for scripts/evaluate.py
-        ".markers.json": json.dumps([[m.t, m.reference] for m in log.markers()]),
+        ".markers.json": json.dumps([asdict(m) for m in log.markers()]),
         ".transcript.jsonl": "".join(
             json.dumps({"t": round(s.end, 2), "start": round(s.start, 2), "text": s.text}) + "\n" for s in log.segments),
     }
@@ -239,7 +299,9 @@ def load_segments(path: Path) -> list[Segment]:
 
 
 def load_markers(path: Path) -> list[Marker]:
-    return [Marker(t, ref) for t, ref in json.loads(Path(path).read_text())]
+    """Read .markers.json: dicts (current), or [t, reference] pairs (older files)."""
+    return [Marker(*m) if isinstance(m, list) else Marker(**m)
+            for m in json.loads(Path(path).read_text())]
 
 
 def post_service(wav: Path, base: Path, detector: Detector, transcribe=None,

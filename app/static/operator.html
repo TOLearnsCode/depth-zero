@@ -71,7 +71,7 @@
               <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span>Download folder</span>
             </a>
-            <a href="/api/download.zip?audio=true" class="audio-link" title="The same folder with the service recording (large)">+ audio</a>
+            <a href="/api/download.zip?audio=true" class="audio-link" title="Include the recording: the same folder with the audio of the service (a large file). Use this to move a recording to another Mac for Transcribe a recording.">+ recording</a>
           </div>
         </div>
 
@@ -133,6 +133,14 @@
           <button id="test-open" class="menu-item" type="button" title="Play a recording through Scripture as if it came from the desk, to see how this Mac copes. Nothing is mixed up with a real service.">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
             <span>Test with a recording…</span>
+          </button>
+          <button id="job-open" class="menu-item" type="button" title="Copy a service recording here (for example from the church iMac) and get the whole transcript, with every scripture, in the same dated folder a service makes.">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Transcribe a recording…</span>
+          </button>
+          <button id="words-open" class="menu-item" type="button" title="Names and church words the transcript should spell right, for example your pastor's name">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            <span>Word list…</span>
           </button>
           <button id="reset" class="menu-item menu-item-danger" type="button" title="Start a new service: clears transcript, suggestions and log, and restarts the clock">
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
@@ -330,6 +338,49 @@
     </div>
     <p id="test-msg" class="pp-msg" role="status"></p>
     <p id="test-progress" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="job-dialog" class="pp-dialog" aria-labelledby="job-heading">
+  <form method="dialog" class="pp-head">
+    <h2 id="job-heading">Transcribe a recording</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Choose a service recording, for example one copied from the church iMac (Menu &gt; Download folder &gt; <b>+ recording</b>). Scripture writes the whole transcript in one go, finds every scripture, and makes the same folder a service makes. It can take a while for a long recording, so use a fast Mac. Nothing here touches a service that is happening.</p>
+  <section class="pp-step">
+    <div class="pp-row">
+      <label for="job-file" class="pp-label">Recording</label>
+      <input id="job-file" type="file" accept=".wav,.m4a,.mp3,.mp4,.aac,.flac,.ogg,.mov,.m4v,.webm,audio/*,video/*">
+    </div>
+    <div class="pp-row">
+      <label for="job-date" class="pp-label">Service date</label>
+      <input id="job-date" type="date">
+    </div>
+    <div class="pp-row">
+      <label for="job-title" class="pp-label">Title (optional)</label>
+      <input id="job-title" type="text" maxlength="120" placeholder="For example: Faith that moves mountains" autocomplete="off">
+    </div>
+    <div class="pp-row">
+      <button id="job-start" class="btn live" type="button">Start transcribing</button>
+      <a id="job-download" class="btn ghost" href="/api/transcribe/download.zip" hidden>Download folder</a>
+    </div>
+    <p id="job-msg" class="pp-msg" role="status"></p>
+    <p id="job-progress" class="pp-msg" role="status"></p>
+  </section>
+</dialog>
+<dialog id="words-dialog" class="pp-dialog" aria-labelledby="words-heading">
+  <form method="dialog" class="pp-head">
+    <h2 id="words-heading">Word list</h2>
+    <button class="btn ghost pp-close" aria-label="Close">✕</button>
+  </form>
+  <p class="pp-intro">Names and church words the transcript should spell right, such as your pastor's name. Type one per line. A change applies from the next <b>Start listening</b> or transcription.</p>
+  <section class="pp-step">
+    <label for="words-text" class="sr-only">Words and names, one per line</label>
+    <textarea id="words-text" rows="12" spellcheck="false" autocapitalize="off"></textarea>
+    <p id="words-limit" class="pp-help"></p>
+    <div class="pp-row">
+      <button id="words-save" class="btn live" type="button">Save</button>
+    </div>
+    <p id="words-msg" class="pp-msg" role="status"></p>
   </section>
 </dialog>
 <dialog id="bg-dialog" class="pp-dialog bg-dialog" aria-labelledby="bg-title">

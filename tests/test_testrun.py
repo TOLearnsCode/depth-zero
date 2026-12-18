@@ -223,7 +223,7 @@ def rig(bible, quotes, tmp_path, monkeypatch):
     hub.test_speed = 25.0  # a 3 s file in a fraction of a second
     spawned = []
     monkeypatch.setattr(server.BackgroundProcess, "spawn",
-                        classmethod(lambda cls, w: spawned.append(FakeBackground(w)) or spawned[-1]))
+                        classmethod(lambda cls, w, prompt="": spawned.append(FakeBackground(w)) or spawned[-1]))
 
     def final(path):
         out = Segments([Segment(0, 3, "Turn to John 3:16 and read Romans 8:28.")])

@@ -18,6 +18,8 @@ from pathlib import Path
 from .sections import Sections
 from .transcript import Marker, Segment, fmt_elapsed, to_srt, to_text, to_vtt
 
+GROUP_CONFIDENT = "Read or quoted"
+GROUP_PARAPHRASE = "Possible paraphrases"
 MERGE_WINDOW = 60.0  # repeat mentions of the same verse within this many seconds update one entry
 
 
@@ -45,6 +47,26 @@ class LogEntry:
         d["time"] = fmt_elapsed(self.elapsed)
         d["live_times"] = [fmt_elapsed(t) for t in self.live_at]
         return d
+
+
+CONFIDENT_SOURCES = {"reference", "quote"}
+
+
+def is_confident(e: LogEntry) -> bool:
+    """Said aloud as a reference, heard as a quote, or sent live: not a paraphrase guess."""
+    return bool(e.live_at) or bool(CONFIDENT_SOURCES & set(e.sources))
+
+
+def how_found(sources: list[str], live_at: list[float]) -> str:
+    """Plain words for how a scripture was found."""
+    how = []
+    if "reference" in sources:
+        how.append("said aloud")
+    if "quote" in sources:
+        how.append("quoted")
+    if live_at:
+        how.append("sent live")
+    return ", ".join(how) or "possible paraphrase"
 
 
 class ServiceLog:
@@ -107,7 +129,11 @@ class ServiceLog:
         return seg
 
     def markers(self) -> list[Marker]:
-        return [Marker(t, e.reference) for e in self.entries for t in e.mentions]
+        """Every mention, flagged `confident` per verse (a verse that was confidently
+        found anywhere counts everywhere), with its verse text for the document."""
+        sure = {e.key for e in self.entries if is_confident(e)}
+        return [Marker(t, e.reference, e.text, e.key in sure, e.chapter_only, e.book, e.chapter)
+                for e in self.entries for t in e.mentions]
 
     def title(self) -> str | None:
         if self.started_at is None:
@@ -183,16 +209,71 @@ class ServiceLog:
     def to_list(self) -> list[dict]:
         return [e.to_dict() for e in self.entries]
 
+    def scripture_rows(self) -> list[dict]:
+        """One row per reference, oldest first: repeats merged (times, sources, best
+        confidence). 'Read or quoted' = said aloud, quoted or sent live; the rest are
+        possible paraphrases. A chapter-only mention ("turn to John 3") is dropped when
+        a verse of that chapter was confidently found too."""
+        merged: dict[str, dict] = {}
+        for e in self.entries:
+            r = merged.get(e.key)
+            if r is None:
+                r = merged[e.key] = {
+                    "key": e.key, "reference": e.reference, "text": e.text, "elapsed": e.elapsed,
+                    "at": e.at, "confidence": e.confidence, "sources": set(), "mentions": set(),
+                    "live_at": set(), "chapter_only": e.chapter_only, "book": e.book,
+                    "chapter": e.chapter}
+            r["elapsed"] = min(r["elapsed"], e.elapsed)
+            r["confidence"] = max(r["confidence"], e.confidence)
+            r["sources"] |= set(e.sources)
+            r["mentions"] |= set(e.mentions) | {e.elapsed}
+            r["live_at"] |= set(e.live_at)
+        rows = sorted(merged.values(), key=lambda r: r["elapsed"])
+        for r in rows:
+            r["sources"] = sorted(r["sources"])
+            r["mentions"] = sorted(r["mentions"])
+            r["live_at"] = sorted(r["live_at"])
+            r["confident"] = bool(r["live_at"]) or bool(CONFIDENT_SOURCES & set(r["sources"]))
+            r["how_found"] = how_found(r["sources"], r["live_at"])
+            r["group"] = GROUP_CONFIDENT if r["confident"] else GROUP_PARAPHRASE
+        specific = {(r["book"], r["chapter"]) for r in rows if r["confident"] and not r["chapter_only"]}
+        return [r for r in rows
+                if not (r["chapter_only"] and r["confident"] and (r["book"], r["chapter"]) in specific)]
+
     def to_csv(self) -> str:
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["time", "elapsed_seconds", "wall_clock", "reference", "confidence",
-                    "sources", "mentions", "sent_live_at", "text"])
-        for e in self.entries:
-            w.writerow([fmt_elapsed(e.elapsed), e.elapsed, e.at, e.reference, e.confidence,
-                        " ".join(e.sources), " ".join(fmt_elapsed(t) for t in e.mentions),
-                        " ".join(fmt_elapsed(t) for t in e.live_at), e.text])
+                    "sources", "mentions", "sent_live_at", "text", "how_found", "group"])
+        for r in self.scripture_rows():
+            w.writerow([fmt_elapsed(r["elapsed"]), r["elapsed"], r["at"], r["reference"],
+                        r["confidence"], " ".join(r["sources"]),
+                        " ".join(fmt_elapsed(t) for t in r["mentions"]),
+                        " ".join(fmt_elapsed(t) for t in r["live_at"]), r["text"],
+                        r["how_found"], r["group"]])
         return buf.getvalue()
+
+    def to_scriptures_txt(self) -> str:
+        """The tidy scripture list: 'Read or quoted', then 'Possible paraphrases'. Each entry
+        is time, reference, how it was found and confidence, with the verse under it."""
+        rows = self.scripture_rows()
+        out: list[str] = []
+        for group in (GROUP_CONFIDENT, GROUP_PARAPHRASE):
+            mine = [r for r in rows if r["group"] == group]
+            if not mine:
+                continue
+            out += [group, "=" * len(group), ""]
+            for r in mine:
+                line = (f"{fmt_elapsed(r['elapsed'])} {r['reference']} · {r['how_found']}"
+                        f" · {round(r['confidence'] * 100)}%")
+                later = [t for t in r["mentions"] if t != r["elapsed"]]
+                if later:
+                    line += " · also at " + ", ".join(fmt_elapsed(t) for t in later)
+                out.append(line)
+                if r["text"] and not r["chapter_only"]:
+                    out.append("    " + r["text"])
+                out.append("")
+        return "\n".join(out).rstrip() + "\n" if out else ""
 
     def to_chapters(self, live_only: bool = False) -> str:
         """'MM:SS Reference' lines, ready to paste as YouTube chapters / sermon notes."""
