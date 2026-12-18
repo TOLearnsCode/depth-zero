@@ -42,7 +42,7 @@ from .incremental import BackgroundProcess, LiveGovernor, state_path_for
 from .recorder import WavRecorder
 from .sections import KINDS, Section
 from .service_log import ServiceLog, fmt_elapsed
-from .testrun import format_timing, upload_path
+from .testrun import LoadSampler, format_timing, mac_details, upload_path
 from .transcribe import FakeTranscriber, LiveStepper
 
 log = logging.getLogger("scripture")
@@ -83,6 +83,7 @@ class Hub:
         self.behind = False  # live is behind (the governor's last verdict)
         # 'Test with a recording': a file played through the live pipeline at real speed
         self.test: dict | None = None  # progress + timing of the latest test (None: no test)
+        self._load = None  # testrun.LoadSampler: how busy the Mac is during a test
         self.test_file: Path | None = None
         self.test_speed = 1.0  # real time; tests play faster
         self.transcriber_factory = None  # override (tests); default: this machine's live model
@@ -450,6 +451,8 @@ class Hub:
         if self.test and self.test.get("service") == r.path.stem:
             self.test.update(stopped_at=time.time(),
                              bg_done=self._bg_done(r.path) if bg_used else None)
+            if self._load:
+                self._load.mark_stopped()
         if transcribe and settings.post_transcribe and r.frames > settings.sample_rate:
             base = r.path.with_suffix("")
             self.queue_post(r.path, base.parent / (base.name + ".final"), self.log.title(),
@@ -592,6 +595,7 @@ class Hub:
         self.log.start(test=test)
         self.last_recording = None
         self.test = self.test_file = None
+        self._stop_load()
 
     def new_service(self) -> None:
         """'New service': finish the old recording (and transcribe it), restart the clock."""
@@ -636,6 +640,11 @@ class Hub:
             return "The final transcript is still being made. Wait until it says done."
         return None
 
+    def _stop_load(self) -> None:
+        if self._load:
+            self._load.stop()
+            self._load = None
+
     def start_test(self, path: Path) -> str | None:
         """Play a recording through the whole live pipeline at real speed, as if it came from
         the desk. Returns why it can't, or None. Marked TEST everywhere."""
@@ -651,6 +660,8 @@ class Hub:
                      "live_model": None, "live_backup": False, "bg_done": None, "service": None,
                      "stopped_at": None, "final_seconds": None, "final_model": None,
                      "final_backup": False, "error": None}
+        self._stop_load()
+        self._load = LoadSampler().start()
         self._launch()
         self.from_thread(self.to_operators(self.state()))
         return None
@@ -694,8 +705,12 @@ class Hub:
             engine = speech.describe()
         except Exception:  # noqa: BLE001
             engine = ""
+        load, self._load = self._load, None
+        if load:
+            load.stop()
         info = {**t, "hop": settings.hop_seconds, "engine": engine,
-                "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores"}
+                "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} cores",
+                "mac_details": mac_details(), "load": load.summary() if load else None}
         path = wav.with_suffix(".timing.txt")
         path.write_text(format_timing(info))
         return {".timing.txt": path}
@@ -1328,6 +1343,14 @@ def busy_reason() -> str | None:
         return ("The final transcript is still being made. Wait until it says done, "
                 "then quit, or it will be lost.")
     return None
+
+
+@app.post("/api/stop")
+async def api_stop():
+    """Stop listening (same as the Stop button). Used by the native window's close dialog."""
+    hub.stop()
+    await hub.to_operators(hub.state())
+    return {"ok": True}
 
 
 quit_server = None  # tests swap this; default sends the server a Ctrl-C

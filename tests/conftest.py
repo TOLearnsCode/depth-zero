@@ -24,6 +24,9 @@ def _export_dir(tmp_path, monkeypatch):
     # The TestClient counts as this Mac (tests of other devices override it).
     from app import server
     monkeypatch.setattr(server, "_local", lambda conn: True)
+    # ...and never shell out to system_profiler / ps from a test run's timing report.
+    from app import testrun
+    monkeypatch.setattr(testrun, "_run", lambda cmd, timeout=10.0: "")
 
 
 @pytest.fixture(autouse=True)

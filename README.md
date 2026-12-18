@@ -96,8 +96,12 @@ again (or `bash scripts/make_app.sh`) so the icon points at the new place.
 ## Start the app
 
 Double-click **Scripture**. It starts in the background and opens the operator panel in
-its own window (Chrome or Edge; otherwise the default browser). The first time, allow the
-microphone when macOS asks. **Menu → Quit Scripture** stops it.
+its own Mac window (the Dock and menu bar say Scripture). If that window can't be used
+(pywebview isn't installed), it opens in Chrome/Edge/Brave or the default browser instead.
+The first time, allow the microphone when macOS asks. Closing the window (or Cmd+Q) while
+it is listening asks **Stop listening and quit?**; the recording is kept and the final
+transcript is still made, and opening Scripture again picks up where it was. **Menu → Quit
+Scripture** stops the background app.
 
 - Operator panel: <http://localhost:8000/>
 - Backup display: <http://localhost:8000/display> (or **Menu → Open backup display**).

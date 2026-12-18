@@ -1,0 +1,6 @@
+# Scripture.app's own Mac window (optional; without it the panel opens in a browser).
+# pywebview draws the page with the system WKWebView through pyobjc; nothing is bundled.
+# Installed by scripts/install_mac.sh as its own step: pywebview needs proxy_tools, which only
+# comes as source (pure Python), so it can't go through the --only-binary install of the rest.
+# Not for macOS 10.12-10.14 (untested there; the browser fallback covers it).
+pywebview>=5
