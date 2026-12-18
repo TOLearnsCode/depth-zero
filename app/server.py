@@ -773,10 +773,11 @@ def build_detector() -> Detector:
             from .semantic import SemanticMatcher
 
             semantic = SemanticMatcher.from_settings(bible, settings)
-            hub.status["semantic"] = True
-        except ImportError as e:
-            log.warning("Paraphrase matching disabled (%s): references and quotes still "
-                        "work. It needs requirements-mac.txt (not installed on Intel Macs).", e)
+        except Exception as e:  # noqa: BLE001  never fail to start over paraphrase matching
+            log.warning("Paraphrase matching is off (%s): references and quotes still work. "
+                        "M-chip Macs need requirements-mac.txt; Intel Macs need the ONNX model "
+                        "and `python scripts/build_index.py` (the installer does both).", e)
+    hub.status["semantic"] = semantic is not None
     return Detector.from_settings(bible, settings, semantic)
 
 

@@ -6,7 +6,7 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 (see [Intel Macs](#running-on-an-intel-mac-next-to-obs)).
 
 - **Speech to text:** Whisper large-v3-turbo (MLX on Apple Silicon; faster-whisper on Intel)
-- **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings + FAISS), merged into one confidence score
+- **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings; PyTorch + FAISS on M-chip Macs, ONNX on Intel), merged into one confidence score
 - **Output:** operator panel, full-screen browser display, ProPresenter network API (versions 6 and 7)
 
 **Operator panel** (`http://localhost:8000/`): live transcript, suggested verses with
@@ -253,8 +253,8 @@ the macOS version). The installer works this out by itself; the table is for pla
 | Mac | macOS | Installs | What you get |
 |---|---|---|---|
 | Apple Silicon (M1–M4) | 13 Ventura or later (older: update first; every M-chip Mac can) | `requirements-mac.txt` (MLX) | everything, fastest; large-v3-turbo live and after the service |
-| Intel | 10.15 Catalina – 15 Sequoia | `requirements-intel.txt` (faster-whisper) | everything except paraphrase matching; small.en live, large-v3-turbo after the service |
-| Intel | 10.12 Sierra, 10.13 High Sierra, 10.14 Mojave | `requirements-intel-old.txt`, then `faster-whisper` without extras | the same, but after the service it can't skip silence and music, so the documents take longer (same words) |
+| Intel | 10.15 Catalina – 15 Sequoia | `requirements-intel.txt` (faster-whisper) | everything; small.en live, large-v3-turbo after the service. Paraphrase matching runs through ONNX (the installer prepares it, a few minutes once) |
+| Intel | 10.12 Sierra, 10.13 High Sierra, 10.14 Mojave | `requirements-intel-old.txt`, then `faster-whisper` without extras | the same except no paraphrase matching (no onnxruntime), and after the service it can't skip silence and music, so the documents take longer (same words) |
 | Intel | 10.11 El Capitan or older | nothing; the installer stops | not supported: these Macs (about 2009 or older) are too slow for speech recognition. Check Software Update first; many can go to 10.13 |
 
 All versions need Python 3.10 or later from python.org (3.11 recommended); the installer
@@ -271,8 +271,10 @@ An Intel Mac can't run the big model fast enough to keep up live, so the work is
 - It uses half the CPU cores (`SCRIPTURE_CPU_THREADS`), leaving the rest for OBS.
 - If the live text can't keep up, it skips ahead to the newest audio instead of
   falling behind. The recording keeps everything, so the documents are complete.
-- Paraphrase matching is off on Intel (it needs PyTorch, which no longer supports
-  Intel Macs). References and quotes work as usual.
+- Paraphrase matching on Intel uses the same bge-small model through onnxruntime (PyTorch
+  no longer supports Intel Macs), on one CPU thread. The installer downloads it and reads
+  all the verses once (about 5-10 minutes). On macOS 10.12-10.14, or if that step fails,
+  paraphrase matching is simply off: references and quotes work as usual.
 - Most accurate (slowest) documents: `SCRIPTURE_FINAL_MODEL=large-v3`.
   Lighter live model if it lags: `SCRIPTURE_WHISPER_MODEL=base.en`.
 - Models download once, by the installer (small.en about 500 MB, large-v3-turbo about 1.6 GB). The installer also fetches backup models (base.en, distil-large-v3), so if a model ever fails to load, Scripture switches to the next one by itself and the panel says "Using backup model"; a transcript made with a backup says so in a `.model.txt` file next to it.
