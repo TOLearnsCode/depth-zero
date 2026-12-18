@@ -161,3 +161,21 @@ def test_quit_refuses_while_busy(client, monkeypatch):
     assert client.post("/api/quit").json()["ok"] is True
     time.sleep(0.5)
     assert calls == ["quit"]
+
+
+def test_stop_endpoint_stops_listening(client, monkeypatch):
+    """POST /api/stop is what the native window's close dialog calls."""
+    monkeypatch.setattr(server.hub, "listening", True)
+    stopped = []
+    monkeypatch.setattr(server.hub, "stop",
+                        lambda: (stopped.append(1), setattr(server.hub, "listening", False)))
+    assert client.post("/api/stop").json() == {"ok": True}
+    assert client.get("/api/state").json()["listening"] is False
+    assert stopped
+
+
+def test_stop_endpoint_refuses_other_websites(client, monkeypatch):
+    called = []
+    monkeypatch.setattr(server.hub, "stop", lambda: called.append(1))
+    r = client.post("/api/stop", headers={"Origin": "http://evil.example.com"})
+    assert r.status_code == 403 and not called

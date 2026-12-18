@@ -73,6 +73,14 @@ case $kind in
              "${PIP[@]}" --no-deps faster-whisper ;;
 esac
 
+# Scripture's own window (pywebview). Optional: if it can't be installed the app opens the panel
+# in a browser instead. Not on 10.12-10.14 (that Mac only runs ProPresenter). proxy_tools is pure
+# Python but only comes as source, so it is the one package allowed to build.
+if [ "$kind" != intel-old ]; then
+  "${PIP[@]}" --no-binary proxy_tools -r requirements-window.txt \
+    || echo "Note: couldn't add Scripture's own window; it will open in your browser instead."
+fi
+
 [ -f data/bible.sqlite ] || .venv/bin/python scripts/build_bible_db.py --translation KJV
 if [ "$kind" = mlx ] && [ ! -f data/verses.faiss ]; then
   .venv/bin/python scripts/build_index.py

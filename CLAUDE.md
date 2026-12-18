@@ -137,6 +137,11 @@ app/
                    audio.py FileAudioSource is the mic's twin that plays a file at real speed
   offline.py       post-service whole-file Whisper pass + scripture detection + exports
                    (`post_service()` runs automatically after Stop)
+  window.py        Scripture.app's own Mac window (`python -m app.window [url]`, pywebview, lazy import):
+                   Dock/menu say "Scripture"; closing/Cmd+Q while listening asks "Stop listening and quit?"
+                   (native NSAlert; the `closing` event runs on the main thread, so pywebview's own dialog would
+                   deadlock) and POSTs /api/stop; the server keeps running. Falls back to Chrome/Edge/Brave
+                   --app, else `open URL`
   server.py        FastAPI app, WebSocket hub, pipeline lifecycle
   static/          operator.html, display.html, js, css
 scripts/
@@ -144,8 +149,8 @@ scripts/
   build_index.py     embed every verse and write the FAISS index
   install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine);
                      "Install Scripture.command" double-clicks it
-  make_app.sh        builds Scripture.app (starts the server if needed, opens the panel
-                     in its own window; NSMicrophoneUsageDescription so the mic works)
+  make_app.sh        builds Scripture.app (starts the server if needed, then `exec`s app.window so the
+                     process is "Scripture"; NSMicrophoneUsageDescription so the mic works)
   transcribe_file.py post-service transcript of a recording (txt/srt/vtt/scriptures);
                      --live-sim reproduces the live windows for evaluate.py
   evaluate.py        score detector against labelled transcripts, sweep thresholds
@@ -184,7 +189,9 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
    same pipeline via `FileAudioSource` (same windows, recorder sink, skip-ahead and governor as
    the mic), marked TEST in the log, document and folder name ("Transcriptions - TEST - <date>").
    `<start>.timing.txt` (also in the folder as "Timing - TEST - <date>.txt") reports audio length,
-   live skipped seconds, background progress at Stop, Stop-to-final-ready time and models.
+   live skipped seconds, background progress at Stop, Stop-to-final-ready time and models, plus this Mac
+   (model, macOS, processor, memory) and how busy it was every 5 s (whole Mac %, Scripture's %, swap,
+   OBS/ProPresenter/Wirecast running), split into while playing and after Stop (testrun.LoadSampler).
 
 ## Conventions
 
@@ -202,7 +209,9 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
 `curl -fsSL https://raw.githubusercontent.com/tolearnscode/depth-zero/main/install.sh | bash`
 (downloads to ~/Scripture, gets Python via uv) or `bash scripts/install_mac.sh` picks the parts for the chip and macOS version
 (requirements-mac.txt / requirements-intel.txt / requirements-intel-old.txt for
-Intel on 10.12–10.14, which has no onnxruntime). By hand on an M-chip Mac:
+Intel on 10.12–10.14, which has no onnxruntime). `requirements-window.txt` (pywebview) is a
+separate optional step: its `proxy_tools` dependency is source-only, so it can't go through
+`--only-binary :all:`; not installed on 10.12–10.14 (browser fallback). By hand on an M-chip Mac:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate

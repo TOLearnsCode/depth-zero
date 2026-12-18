@@ -260,6 +260,7 @@ def test_recording_goes_through_the_whole_live_pipeline(rig):
                  "Live kept up: yes", "Live model: fake-live", "Final model: fake-final",
                  "Background transcript when Stop was pressed: 3 s of 3 s (100%)"):
         assert line in text
+    assert "\nThis Mac\n" in text and "How busy the Mac was" in text
     assert ".timing.txt" in hub.post["files"]
     folder = next(settings.export_dir.glob("Transcriptions - TEST - *"))
     assert any(p.name.startswith("Timing - TEST - ") for p in folder.rglob("*.txt"))
@@ -400,3 +401,101 @@ def test_the_panel_offers_the_test(api):
     page = c.get("/").text
     assert "Test with a recording" in page and 'id="test-file"' in page
     assert "/api/test/start" in c.get("/static/operator.js").text
+
+
+# ------------------------------------------------------------ this Mac + how busy it was
+
+PROFILER = """Hardware:
+
+    Hardware Overview:
+
+      Model Name: iMac
+      Model Identifier: iMac14,2
+      Processor Name: Quad-Core Intel Core i5
+      Memory: 32 GB
+"""
+
+
+def fake_run(cmd, timeout=10.0):
+    return {
+        "system_profiler": PROFILER,
+        "machdep.cpu.brand_string": "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz",
+        "hw.physicalcpu": "4", "hw.logicalcpu": "4", "hw.memsize": str(32 * 1024 ** 3),
+        "vm.swapusage": "total = 1024.00M  used = 12.50M  free = 1011.50M  (encrypted)",
+    }.get(cmd[0] if cmd[0] != "sysctl" else cmd[-1], "")
+
+
+def test_mac_details_names_the_model_processor_and_memory(monkeypatch):
+    import platform
+    from app.testrun import mac_details
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("10.15.7", ("", "", ""), "x86_64"))
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    lines = mac_details(fake_run)
+    assert "Model: iMac (iMac14,2)" in lines
+    assert "macOS: 10.15.7" in lines
+    assert "Processor: Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz, 4 cores (4 threads) (x86_64)" in lines
+    assert "Memory: 32 GB" in lines
+
+
+def test_mac_details_leaves_out_what_it_cannot_find():
+    from app.testrun import mac_details
+    lines = mac_details(lambda cmd, timeout=10.0: "")
+    assert not any(line.startswith(("Model:", "Memory:")) for line in lines)
+    assert any(line.startswith("Processor:") for line in lines)
+
+
+def test_a_sample_counts_the_whole_mac_scripture_and_competing_apps(monkeypatch):
+    import os
+    from app.testrun import _sample
+    me = os.getpid()
+    ps = "\n".join([f"{me} 1 120.0 /Users/x/Scripture/.venv/bin/python",
+                    f"999 {me} 80.0 python",  # the background transcript worker
+                    "500 1 60.0 /Applications/OBS.app/Contents/MacOS/obs",
+                    "501 1 20.0 /Applications/ProPresenter 6.app/Contents/MacOS/ProPresenter",
+                    "502 1 0.0 /sbin/launchd"])
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    s = _sample(lambda cmd, timeout=5.0: ps if cmd[0] == "ps" else fake_run(cmd))
+    assert s["mac"] == 70.0 and s["ours"] == 50.0  # % of all 4 cores
+    assert s["apps"] == {"OBS", "ProPresenter"}
+    assert s["swap"] == 12.5
+
+
+def test_load_summary_splits_playing_from_after_stop():
+    from app.testrun import format_load
+    playing = [{"mac": 60.0, "ours": 40.0, "swap": 10.0, "apps": {"OBS"}},
+               {"mac": 90.0, "ours": 50.0, "swap": 400.0, "apps": set()}]
+    after = [{"mac": 30.0, "ours": 25.0, "swap": 400.0, "apps": set()}]
+    lines = format_load({"playing": playing, "after": after})
+    assert lines[0] == "How busy the Mac was (checked every 5 s)"
+    assert "While the recording played: whole Mac 75% busy on average, 90% at most; Scripture 45% on average" in lines
+    assert "After Stop: whole Mac 30% busy on average, 30% at most; Scripture 25% on average" in lines
+    assert "Swap (memory spilling to disk): up to 400 MB - memory was short" in lines
+    assert "Other apps running: OBS" in lines
+
+
+def test_load_summary_with_nothing_measured_says_so():
+    from app.testrun import format_load
+    assert format_load({"playing": [], "after": []}) == ["How busy the Mac was: not measured"]
+
+
+def test_sampler_records_into_the_phase_it_is_in():
+    import time
+    from app.testrun import LoadSampler
+    n = iter(range(1000))
+    s = LoadSampler(every=0.01, sample=lambda: {"mac": float(next(n)), "ours": 0.0,
+                                                "swap": None, "apps": set()}).start()
+    time.sleep(0.05)
+    s.mark_stopped()
+    time.sleep(0.05)
+    s.stop()
+    assert s.phases["playing"] and s.phases["after"]
+    assert "Other apps running: none of OBS, ProPresenter, QuickTime, Wirecast, Zoom" in s.summary()
+
+
+def test_timing_summary_includes_this_mac_and_the_load():
+    from app.testrun import format_timing
+    text = format_timing({**TIMING, "mac_details": ["Model: iMac (iMac14,2)"],
+                          "load": ["How busy the Mac was (checked every 5 s)", "Other apps running: OBS"]})
+    assert "\nThis Mac\nModel: iMac (iMac14,2)\n" in text
+    assert "Other apps running: OBS" in text

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds "Scripture.app" so nobody needs Terminal on a Sunday: double-click it and it starts
 # the app in the background (if it isn't running yet) and opens the operator panel in its
-# own window. Run by install_mac.sh; run it again if this folder moves.
+# own native window (pywebview; a browser window if that isn't installed). Run by install_mac.sh; run it again if this folder moves.
 #   bash scripts/make_app.sh                # into /Applications (or ~/Applications)
 #   bash scripts/make_app.sh --login        # ...and open it when this Mac logs in
 #   bash scripts/make_app.sh --dock         # ...and put it in the Dock
@@ -81,14 +81,12 @@ if ! running; then
   fi
 fi
 
-# Its own window (no tabs or address bar) in Chrome or Edge; otherwise the default browser.
-for b in "Google Chrome" "Microsoft Edge" "Brave Browser"; do
-  if open -Ra "\$b" 2>/dev/null; then
-    open -na "\$b" --args --app="\$URL" --new-window
-    exit 0
-  fi
-done
-open "\$URL"
+# Its own native window (app/window.py, pywebview). exec keeps this process, so the Dock and
+# menu bar show "Scripture". If pywebview is missing or can't start, window.py itself falls
+# back to Chrome/Edge/Brave (--app) or the default browser. Opening the app again while its
+# window is open just brings that window forward (macOS runs one copy of an app).
+cd "\$REPO"
+exec "\$REPO/.venv/bin/python" -m app.window "\$URL"
 LAUNCHER
 chmod +x "$APP/Contents/MacOS/Scripture"
 touch "$APP"   # make Finder pick up the icon
