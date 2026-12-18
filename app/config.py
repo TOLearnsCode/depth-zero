@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # --- detection ---
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     semantic_enabled: bool = True
+    # paraphrase engine: "auto" (PyTorch on M-chip Macs, ONNX everywhere else), "torch",
+    # "onnx" or "off". ONNX threads are capped: Whisper is using the same CPU.
+    semantic_engine: str = "auto"
+    semantic_threads: int = 1
     semantic_top_k: int = 5
     semantic_floor: float = 0.55  # cosine sim mapped to confidence 0
     semantic_ceiling: float = 0.85  # cosine sim mapped to confidence 1

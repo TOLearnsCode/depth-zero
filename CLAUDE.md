@@ -17,7 +17,7 @@ per machine.
 | Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk |
 | Scripture data | Public-domain Bible (KJV by default, WEB/ASV etc. supported) in SQLite |
 | Exact quote matching | `rapidfuzz` |
-| Paraphrase matching | `sentence-transformers` + `BAAI/bge-small-en-v1.5`, FAISS index of every verse |
+| Paraphrase matching | `BAAI/bge-small-en-v1.5` (CLS pooling, L2-normalised), index of every verse. Apple Silicon: `sentence-transformers` + FAISS. Intel (10.15+): the official ONNX export (`onnx/model.onnx` in the same repo) through `onnxruntime` + `tokenizers`, 1 thread, numpy brute-force index (`data/verses.npy`, built by the installer, ~8 min on the iMac); same vectors (cosine 1.0000 against the torch ones). `SCRIPTURE_SEMANTIC_ENGINE=auto\|torch\|onnx\|off`. Anything missing, or no index: paraphrase is off and the app still starts |
 | Reference spotting | Regex + book-name/alias list ("turn to John 3", "first Corinthians thirteen four") |
 | Server | FastAPI with WebSockets |
 | Operator panel and display | Plain HTML + JS in `app/static/` (no build step) |
@@ -85,7 +85,7 @@ Mac with real audio. Step 7 needs real recordings.
   church's older Intel Macs, possibly next to OBS (replacing Wirecast) on the Mac that
   records. Backup models (config.py `*_fallback_models`) keep a transcript coming if a model fails; the background worker saves progress under the model it loaded and the tail pass only continues with that same model, else redoes the whole file (never two models in one transcript); a backup run also writes `<base>.model.txt`. Intel: light model live, the same large-v3-turbo after the service (accuracy
   first, speed second), half the CPU cores, live skips ahead instead of lagging,
-  no paraphrase matching (no PyTorch for Intel Macs). Screens Mac: Mac mini Late 2014,
+  paraphrase matching through ONNX instead of PyTorch (no PyTorch for Intel Macs; one thread, ~10 ms per embed on an M4 core pair, an estimated 30-60 ms on the iMac; none on macOS 10.12-10.14, which has no onnxruntime). Screens Mac: Mac mini Late 2014,
   i7 dual-core, 8 GB, macOS 10.13 (ProPresenter 6 only; too weak to run Scripture live).
   Recording Mac: iMac Late 2013, i5 quad-core, 32 GB, macOS 10.15 (has the sound; runs
   Scripture). OBS with the hardware encoder (Apple VT H264) instead of Wirecast if video.
@@ -106,7 +106,8 @@ app/
   books.py         66 books, aliases, spoken-number parsing
   references.py    explicit reference spotting ("John 3:16", "turn to Romans 8")
   quotes.py        rapidfuzz exact/near-exact quote matching
-  semantic.py      bge-small embeddings + FAISS paraphrase search
+  semantic.py      bge-small embeddings (torch or ONNX engine, `choose_engine`) + FAISS / numpy paraphrase search;
+                   everything that can go wrong raises ParaphraseUnavailable, so the app starts without it
   detector.py      combines the three signals into ranked candidates with confidence
   propresenter6.py ProPresenter 6 Remote client (unofficial ws://host:port/remote protocol): finds
                    the "Scripture" message by title, maps ${Verse}/${Reference}, shows/hides it;
@@ -146,7 +147,7 @@ app/
   static/          operator.html, display.html, js, css
 scripts/
   build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
-  build_index.py     embed every verse and write the FAISS index
+  build_index.py     embed every verse, write the index (data/verses.faiss, or verses.npy on Intel)
   install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine);
                      "Install Scripture.command" double-clicks it
   make_app.sh        builds Scripture.app (starts the server if needed, then `exec`s app.window so the

@@ -280,5 +280,6 @@ def test_download_script_warns_and_continues(monkeypatch, capsys):
         done.append(model)
 
     assert mod.main(["intel"], fetch=fetch) == 0
-    assert done == ["small.en", "large-v3-turbo", "distil-large-v3"]
+    # (the ONNX paraphrase model comes last on Intel; see test_semantic_onnx.py)
+    assert done == ["small.en", "large-v3-turbo", "distil-large-v3", "BAAI/bge-small-en-v1.5"]
     assert "base.en" in capsys.readouterr().out

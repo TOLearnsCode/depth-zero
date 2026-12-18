@@ -2,8 +2,8 @@
 # One-time setup on any Mac. Works out the chip and macOS version and installs the
 # right speech engine:
 #   Apple Silicon (M1-M4)       MLX, everything on
-#   Intel, macOS 10.15 or later faster-whisper
-#   Intel, macOS 10.12-10.14    faster-whisper without the silence filter
+#   Intel, macOS 10.15 or later faster-whisper + paraphrase matching through onnxruntime
+#   Intel, macOS 10.12-10.14    faster-whisper without the silence filter, no paraphrase matching
 #   older                       not supported (too slow for speech recognition anyway)
 # Python: uses uv (downloaded here) to fetch Python 3.11 and install everything fast;
 # falls back to a Python 3.10+ already on the Mac (python.org) if uv can't run.
@@ -82,8 +82,16 @@ if [ "$kind" != intel-old ]; then
 fi
 
 [ -f data/bible.sqlite ] || .venv/bin/python scripts/build_bible_db.py --translation KJV
-if [ "$kind" = mlx ] && [ ! -f data/verses.faiss ]; then
+if [ "$kind" = mlx ] && [ ! -f data/verses.npy ] && [ ! -f data/verses.faiss ]; then
   .venv/bin/python scripts/build_index.py
+fi
+# Intel (10.15+): paraphrase matching through onnxruntime. Reading all 31,000 verses once takes
+# a few minutes on these Macs. If anything fails the install still succeeds, paraphrase is just
+# off (spoken references and exact quotes still work). Not on 10.12-10.14: no onnxruntime there.
+if [ "$kind" = intel ] && [ ! -f data/verses.npy ]; then
+  echo "Preparing paraphrase matching (one time; roughly 5-10 minutes on this Mac, please wait) ..."
+  .venv/bin/python scripts/build_index.py ||
+    echo "Note: paraphrase matching is off on this Mac; references and exact quotes still work."
 fi
 
 # Backup speech models, so a Sunday never needs internet to fall back. Slow on a slow
