@@ -101,6 +101,9 @@ app/
   config.py        settings (env vars prefixed SCRIPTURE_)
   access.py        only the Mac running the app may operate it; other devices get /display
   audio.py         sounddevice capture -> fixed-length overlapping windows
+  cleanup.py       `clean_text()` on every Whisper text (LiveStepper, `offline.clean_segments`, so also incremental,
+                   Transcribe/Test a recording, transcribe_file): strips [Music]/(applause)/♪ tags and music-only text,
+                   caps a word/phrase (1-6 words) repeated >3x at 3; an empty segment is dropped
   transcribe.py    engine choice (MLX / faster-whisper), live transcribers, FakeTranscriber
   bible.py         SQLite verse store
   books.py         66 books, aliases, spoken-number parsing
