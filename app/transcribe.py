@@ -16,6 +16,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .cleanup import clean_text
+
 # Whisper hallucinates these on silence / music.
 _HALLUCINATIONS = re.compile(
     r"^(thank you\.?|thanks for watching!?|you|\.|bye\.?|subtitles by .*|amen\.?)$", re.I
@@ -271,7 +273,7 @@ class LiveStepper:
 
     def step(self, window, recent: str) -> list[str]:
         prompt = f"{self.base_prompt} {recent}".strip()
-        words = self.transcriber.transcribe(window, prompt=prompt).split()
+        words = clean_text(self.transcriber.transcribe(window, prompt=prompt)).split()
         new = merge_overlap(self.prev, words)
         self.prev = (self.prev + new)[-60:]
         return new

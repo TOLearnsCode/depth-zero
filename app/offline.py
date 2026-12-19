@@ -7,11 +7,11 @@ import contextlib
 import hashlib
 import json
 import logging
-import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
+from .cleanup import clean_text
 from .detector import Detector
 from .service_log import ServiceLog
 from .transcript import Marker, Segment, to_srt, to_text, to_vtt
@@ -237,7 +237,7 @@ def clean_segments(segments: Iterable[Segment]) -> list[Segment]:
     (the same line over and over, which Whisper can do during music)."""
     out: list[Segment] = []
     for s in segments:
-        text = re.sub(r"\s+", " ", s.text).strip()
+        text = clean_text(s.text)
         if not text or _HALLUCINATIONS.match(text):
             continue
         if len(out) >= 1 and text.lower() == out[-1].text.lower():

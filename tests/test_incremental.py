@@ -461,3 +461,13 @@ def test_stop_ends_the_worker_before_the_tail_pass_is_queued(tmp_path, intel, mo
     monkeypatch.setattr(hub, "queue_post", lambda *a, **k: order.append("tail queued"))
     hub.close_recorder(transcribe=True)
     assert order == ["bg stopped", "tail queued"]
+
+
+def test_music_only_chunks_are_dropped_from_the_background_transcript(tmp_path):
+    wav = make_wav(tmp_path / "a.wav")
+
+    def chunker(audio, prompt=""):
+        return [Segment(0.0, len(audio) / SR, "Music " * 50)]
+    t = inc(wav, chunker)
+    t.advance(final=True)
+    assert t.segments == []
