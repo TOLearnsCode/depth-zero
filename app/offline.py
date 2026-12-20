@@ -7,11 +7,11 @@ import contextlib
 import hashlib
 import json
 import logging
-import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
+from .cleanup import clean_text
 from .detector import Detector
 from .service_log import ServiceLog
 from .transcript import Marker, Segment, to_srt, to_text, to_vtt
@@ -29,8 +29,9 @@ def transcribe_full(path: str | Path, model: str, language: str = "en",
         return _transcribe_full_faster(path, model, language, prompt, threads, progress)
     import mlx_whisper  # lazy
 
-    # decode here (PyAV, no ffmpeg needed) unless it is a plain WAV, which mlx reads itself
-    audio = str(path) if str(path).lower().endswith(".wav") else _decode(path)
+    # always samples, never a path: mlx_whisper reads a path by running the `ffmpeg` command,
+    # which Scripture.app (started from the Dock, no Homebrew on its PATH) can't find
+    audio = _decode(path)
     with _mlx_progress(progress):
         result = mlx_whisper.transcribe(
             audio, path_or_hf_repo=model, language=language,
@@ -237,7 +238,7 @@ def clean_segments(segments: Iterable[Segment]) -> list[Segment]:
     (the same line over and over, which Whisper can do during music)."""
     out: list[Segment] = []
     for s in segments:
-        text = re.sub(r"\s+", " ", s.text).strip()
+        text = clean_text(s.text)
         if not text or _HALLUCINATIONS.match(text):
             continue
         if len(out) >= 1 and text.lower() == out[-1].text.lower():

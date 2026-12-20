@@ -16,6 +16,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .cleanup import clean_text
+
 # Whisper hallucinates these on silence / music.
 _HALLUCINATIONS = re.compile(
     r"^(thank you\.?|thanks for watching!?|you|\.|bye\.?|subtitles by .*|amen\.?)$", re.I
@@ -109,12 +111,16 @@ def models_to_download(kind: str) -> list[tuple[str, str]]:
 def load_first(candidates, build):
     """Try `build(engine, model)` on each candidate until one loads. Only loading (download,
     missing files, out of memory) falls through to the next; if none loads, the first error
-    is raised, so a missing speech engine is still an ImportError. Returns
+    is raised, so a missing speech engine is still an ImportError. A recording that can't be
+    decoded is raised at once: no backup model would read it either. Returns
     (thing, engine, model, is_backup)."""
+    from .audio import AudioUnreadable
     first: Exception | None = None
     for i, (eng, model) in enumerate(candidates):
         try:
             thing = build(eng, model)
+        except AudioUnreadable:
+            raise
         except Exception as e:  # noqa: BLE001
             log.warning("speech model %s could not be loaded (%s: %s)", model, type(e).__name__, e)
             first = first or e
@@ -164,9 +170,12 @@ class MLXWhisperTranscriber:
     def __init__(self, model: str = "mlx-community/whisper-large-v3-turbo", language: str = "en"):
         import mlx_whisper  # lazy: only exists on Apple Silicon
 
+        from .config import settings
+
         self._mlx = mlx_whisper
         self.model = model
         self.language = language
+        self.max_tokens = settings.live_max_tokens
         # Warm up so the first real window isn't slow (downloads model on first run).
         self.transcribe(np.zeros(16_000, dtype=np.float32))
 
@@ -180,6 +189,7 @@ class MLXWhisperTranscriber:
             no_speech_threshold=0.6,
             temperature=0.0,
             verbose=None,
+            sample_len=self.max_tokens,
         )
         return _clean(s["text"] for s in result.get("segments", [])
                       if s.get("no_speech_prob", 0) < 0.6)
@@ -192,7 +202,10 @@ class FasterWhisperTranscriber:
     def __init__(self, model: str = "small.en", language: str = "en", threads: int = 0):
         from faster_whisper import WhisperModel  # lazy
 
+        from .config import settings
+
         self.language = language
+        self.max_tokens = settings.live_max_tokens  # faster-whisper >= 0.10
         self.model = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads)
         self.transcribe(np.zeros(16_000, dtype=np.float32))  # warm up / download
 
@@ -201,6 +214,7 @@ class FasterWhisperTranscriber:
             audio.astype(np.float32), language=self.language, initial_prompt=prompt or None,
             condition_on_previous_text=False, beam_size=1, temperature=0.0,
             no_speech_threshold=0.6, without_timestamps=True, vad_filter=False,
+            max_new_tokens=self.max_tokens,
         )
         return _clean(s.text for s in segments if s.no_speech_prob < 0.6)
 
@@ -271,7 +285,7 @@ class LiveStepper:
 
     def step(self, window, recent: str) -> list[str]:
         prompt = f"{self.base_prompt} {recent}".strip()
-        words = self.transcriber.transcribe(window, prompt=prompt).split()
+        words = clean_text(self.transcriber.transcribe(window, prompt=prompt)).split()
         new = merge_overlap(self.prev, words)
         self.prev = (self.prev + new)[-60:]
         return new

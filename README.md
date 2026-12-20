@@ -6,7 +6,7 @@ It runs locally: fastest on an Apple Silicon Mac, and also on an older Intel Mac
 (see [Intel Macs](#running-on-an-intel-mac-next-to-obs)).
 
 - **Speech to text:** Whisper large-v3-turbo (MLX on Apple Silicon; faster-whisper on Intel)
-- **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings; PyTorch + FAISS on M-chip Macs, ONNX on Intel), merged into one confidence score
+- **Detection:** spoken references ("turn to John 3:16"), exact quotes (rapidfuzz) and paraphrases (bge-small embeddings through ONNX on every Mac), merged into one confidence score
 - **Output:** operator panel, full-screen browser display, ProPresenter network API (versions 6 and 7)
 
 **Operator panel** (`http://localhost:8000/`): live transcript, suggested verses with
@@ -119,7 +119,7 @@ By hand instead of the installer (M-chip Mac):
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-mac.txt
 python scripts/build_bible_db.py --translation KJV   # public-domain KJV -> data/bible.sqlite
-python scripts/build_index.py                        # verse embeddings -> data/verses.faiss
+python scripts/build_index.py                        # verse embeddings -> data/verses.npy
 ```
 
 Keys in the panel: **Enter** sends the selected suggestion live, **Esc** clears the screen,
@@ -291,9 +291,9 @@ An Intel Mac can't run the big model fast enough to keep up live, so the work is
 - It uses half the CPU cores (`SCRIPTURE_CPU_THREADS`), leaving the rest for OBS.
 - If the live text can't keep up, it skips ahead to the newest audio instead of
   falling behind. The recording keeps everything, so the documents are complete.
-- Paraphrase matching on Intel uses the same bge-small model through onnxruntime (PyTorch
-  no longer supports Intel Macs), on one CPU thread. The installer downloads it and reads
-  all the verses once (about 5-10 minutes). On macOS 10.12-10.14, or if that step fails,
+- Paraphrase matching (every Mac) uses the bge-small model through onnxruntime, on one CPU
+  thread; no PyTorch. The installer downloads it and reads all the verses once (about 5-10
+  minutes on an Intel Mac). On macOS 10.12-10.14, or if that step fails,
   paraphrase matching is simply off: references and quotes work as usual.
 - Most accurate (slowest) documents: `SCRIPTURE_FINAL_MODEL=large-v3`.
   Lighter live model if it lags: `SCRIPTURE_WHISPER_MODEL=base.en`.

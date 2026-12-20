@@ -1,7 +1,7 @@
 #!/bin/bash
 # One-time setup on any Mac. Works out the chip and macOS version and installs the
 # right speech engine:
-#   Apple Silicon (M1-M4)       MLX, everything on
+#   Apple Silicon (M1-M4)       MLX + paraphrase matching through onnxruntime
 #   Intel, macOS 10.15 or later faster-whisper + paraphrase matching through onnxruntime
 #   Intel, macOS 10.12-10.14    faster-whisper without the silence filter, no paraphrase matching
 #   older                       not supported (too slow for speech recognition anyway)
@@ -70,7 +70,7 @@ case $kind in
   mlx)       "${PIP[@]}" -r requirements-mac.txt ;;
   intel)     "${PIP[@]}" -r requirements-intel.txt ;;
   intel-old) "${PIP[@]}" -r requirements-intel-old.txt
-             "${PIP[@]}" --no-deps faster-whisper ;;
+             "${PIP[@]}" --no-deps "faster-whisper>=1.1" ;;
 esac
 
 # Scripture's own window (pywebview). Optional: if it can't be installed the app opens the panel
@@ -82,14 +82,12 @@ if [ "$kind" != intel-old ]; then
 fi
 
 [ -f data/bible.sqlite ] || .venv/bin/python scripts/build_bible_db.py --translation KJV
-if [ "$kind" = mlx ] && [ ! -f data/verses.npy ] && [ ! -f data/verses.faiss ]; then
-  .venv/bin/python scripts/build_index.py
-fi
-# Intel (10.15+): paraphrase matching through onnxruntime. Reading all 31,000 verses once takes
-# a few minutes on these Macs. If anything fails the install still succeeds, paraphrase is just
-# off (spoken references and exact quotes still work). Not on 10.12-10.14: no onnxruntime there.
-if [ "$kind" = intel ] && [ ! -f data/verses.npy ]; then
-  echo "Preparing paraphrase matching (one time; roughly 5-10 minutes on this Mac, please wait) ..."
+# Paraphrase matching through onnxruntime (10.15+ and every M-chip Mac). Reading all 31,000 verses
+# once takes a minute or two on an M-chip Mac, 5-10 minutes on an old Intel one. If anything fails
+# the install still succeeds, paraphrase is just off (spoken references and exact quotes still
+# work). Not on 10.12-10.14: no onnxruntime there.
+if [ "$kind" != intel-old ] && [ ! -f data/verses.npy ]; then
+  echo "Preparing paraphrase matching (one time; up to 10 minutes on an older Mac, please wait) ..."
   .venv/bin/python scripts/build_index.py ||
     echo "Note: paraphrase matching is off on this Mac; references and exact quotes still work."
 fi

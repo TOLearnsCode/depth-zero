@@ -1,17 +1,15 @@
 """Paraphrase matching: bge-small sentence embeddings + an inner-product index.
 
-Two engines make the same embeddings (CLS pooling, L2-normalised, so inner product ==
-cosine similarity):
-  torch  sentence-transformers + PyTorch, FAISS index (Apple Silicon: requirements-mac.txt)
-  onnx   onnxruntime + HF tokenizers, plain numpy index (Intel Macs: PyTorch has no wheels
-         for them, but onnxruntime is already there for faster-whisper)
+The official ONNX export of bge-small through onnxruntime + HF tokenizers, on every Mac (CLS
+pooling, L2-normalised, so inner product == cosine similarity; the same vectors PyTorch gave,
+cosine 1.0000), searched with a plain numpy index. No PyTorch: it has no Intel Mac builds and
+was a slow, heavy load on the M-chip ones.
 Build the index once with `python scripts/build_index.py`; it is stored alongside the DB.
 Anything missing raises ParaphraseUnavailable and the app carries on without paraphrases.
 """
 from __future__ import annotations
 
 import importlib.util
-import platform
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
@@ -40,20 +38,10 @@ def _installed(module: str) -> bool:
         return False
 
 
-def _is_apple_silicon() -> bool:
-    return platform.system() == "Darwin" and platform.machine() == "arm64"
-
-
-def choose_engine(setting: str, apple_silicon: bool, torch_ok: bool, onnx_ok: bool) -> str | None:
-    """'torch', 'onnx' or None (paraphrase off). auto: an M-chip Mac keeps PyTorch; every other
-    machine prefers ONNX (lighter), and either one is used if it is the only one installed."""
-    available = {"torch": torch_ok, "onnx": onnx_ok}
-    if setting == "off":
-        return None
-    if setting in available:
-        return setting if available[setting] else None
-    order = ("torch", "onnx") if apple_silicon else ("onnx", "torch")
-    return next((e for e in order if available[e]), None)
+def choose_engine(setting: str, onnx_ok: bool) -> str | None:
+    """'onnx', or None (paraphrase off): when switched off or onnxruntime isn't installed
+    (macOS 10.12-10.14). Any other setting ("auto", or "torch" from before) means ONNX."""
+    return "onnx" if setting != "off" and onnx_ok else None
 
 
 MAX_TOKENS = 512  # the model's limit; no verse or spoken window comes near it
@@ -73,22 +61,9 @@ def onnx_model_dir(model_name: str, download: bool = False) -> Path:
     return path
 
 
-class SentenceTransformerEmbedder:
-    def __init__(self, model_name: str):
-        from sentence_transformers import SentenceTransformer  # lazy: heavy import
-
-        self.model = SentenceTransformer(model_name, device=_best_device())
-
-    def encode(self, texts: list[str]) -> np.ndarray:
-        return self.model.encode(
-            texts, batch_size=128, normalize_embeddings=True, convert_to_numpy=True,
-            show_progress_bar=len(texts) > 1000,
-        ).astype("float32")
-
-
 class OnnxEmbedder:
-    """bge-small through onnxruntime. Same vectors as SentenceTransformerEmbedder (cosine
-    >= 0.999 in practice): CLS token of the last layer, then L2 normalisation."""
+    """bge-small through onnxruntime. Same vectors as sentence-transformers gave (cosine
+    1.0000): CLS token of the last layer, then L2 normalisation."""
 
     def __init__(self, session, tokenizer, batch_size: int = 32):
         self.session = session
@@ -144,17 +119,6 @@ class OnnxEmbedder:
         return cls / np.maximum(norms, 1e-12)
 
 
-def _best_device() -> str:
-    try:
-        import torch
-
-        if torch.backends.mps.is_available():
-            return "mps"
-    except Exception:
-        pass
-    return "cpu"
-
-
 class _NumpyIndex:
     """Brute-force index, no faiss needed (31k x 384 is a ~10 ms matmul)."""
 
@@ -176,7 +140,7 @@ class _NumpyIndex:
 
 def build_index(vectors: np.ndarray):
     """Always the numpy index. faiss is never used for searching: on an M-chip Mac its OpenMP
-    threads next to PyTorch's own OpenMP crashed the server (SIGSEGV in libomp) on the first
+    threads next to another OpenMP runtime crashed the server (SIGSEGV in libomp) on the first
     paraphrase search, and brute force over 31k verses takes under a millisecond anyway."""
     return _NumpyIndex(np.ascontiguousarray(vectors, dtype=np.float32))
 
@@ -216,18 +180,14 @@ def _index_size(index) -> int:
 def load_embedder(settings, download: bool = False, threads: int | None = None):
     """(engine, embedder) for this machine, or ParaphraseUnavailable. `download` only for the
     installer / build_index.py: the running app never fetches anything."""
-    engine = choose_engine(getattr(settings, "semantic_engine", "auto"), _is_apple_silicon(),
-                           _installed("sentence_transformers"),
+    engine = choose_engine(getattr(settings, "semantic_engine", "auto"),
                            _installed("onnxruntime") and _installed("tokenizers")
                            and _installed("huggingface_hub"))
     if engine is None:
-        raise ParaphraseUnavailable("needs sentence-transformers (M-chip Macs) or "
-                                    "onnxruntime + tokenizers (Intel Macs)")
+        raise ParaphraseUnavailable("switched off, or needs onnxruntime + tokenizers")
     try:
-        if engine == "onnx":
-            n = threads or getattr(settings, "semantic_threads", 1)
-            return engine, OnnxEmbedder.load(settings.embedding_model, n, download)
-        return engine, SentenceTransformerEmbedder(settings.embedding_model)
+        n = threads or getattr(settings, "semantic_threads", 1)
+        return engine, OnnxEmbedder.load(settings.embedding_model, n, download)
     except Exception as e:  # noqa: BLE001  missing model files, bad install, out of memory
         raise ParaphraseUnavailable(f"{type(e).__name__}: {e}") from e
 
@@ -253,16 +213,14 @@ class SemanticMatcher:
     @classmethod
     def from_settings(cls, bible: Bible, settings) -> "SemanticMatcher":
         """Raises ParaphraseUnavailable (never anything else) when this machine can't do it."""
-        engine, embedder = load_embedder(settings)
+        _, embedder = load_embedder(settings)
         try:
             try:
                 index = load_index(settings.index_path)
-            except FileNotFoundError:
-                if engine == "onnx":  # embedding 31k verses at start-up would freeze the app
-                    raise ParaphraseUnavailable(
-                        "the verse index is not built yet (run scripts/build_index.py)") from None
-                index = None  # torch: built in memory, as before
-            if index is not None and _index_size(index) != len(bible.verses):
+            except FileNotFoundError:  # embedding 31k verses at start-up would freeze the app
+                raise ParaphraseUnavailable(
+                    "the verse index is not built yet (run scripts/build_index.py)") from None
+            if _index_size(index) != len(bible.verses):
                 raise ParaphraseUnavailable(
                     f"the verse index has {_index_size(index)} verses but the Bible has "
                     f"{len(bible.verses)}; rebuild it with scripts/build_index.py")

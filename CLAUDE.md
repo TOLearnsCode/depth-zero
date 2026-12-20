@@ -13,11 +13,11 @@ per machine.
 | Concern | Choice |
 |---|---|
 | Language | Python 3.11+ (backend) |
-| Speech to text | Apple Silicon: MLX Whisper `whisper-large-v3-turbo`. Intel: faster-whisper (int8 CPU), `small.en` live + `large-v3-turbo` after Stop (`SCRIPTURE_WHISPER_ENGINE=auto`). Backup models, automatic on a load/download/memory failure: after Stop `large-v3-turbo` → `distil-large-v3` → `small.en`; live `small.en` → `base.en`; MLX → faster-whisper chain if installed. The panel shows "Using backup model (x)"; the installer pre-downloads them (`scripts/download_models.py`) |
-| Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk |
+| Speech to text | Apple Silicon: MLX Whisper `whisper-large-v3-turbo` (always handed decoded samples: mlx reads a path through the `ffmpeg` command, which the Dock app can't find). Intel: faster-whisper (int8 CPU), `small.en` live + `large-v3-turbo` after Stop (`SCRIPTURE_WHISPER_ENGINE=auto`). Backup models, automatic on a load/download/memory failure: after Stop `large-v3-turbo` → `distil-large-v3` → `small.en`; live `small.en` → `base.en`; MLX → faster-whisper chain if installed. The panel shows "Using backup model (x)"; the installer pre-downloads them (`scripts/download_models.py`) |
+| Audio input | `sounddevice`; a virtual mic such as BlackHole when fed from the desk. Files: our 16 kHz 16-bit WAV read directly, anything else decoded + resampled by PyAV (`av`, own FFmpeg libraries) |
 | Scripture data | Public-domain Bible (KJV by default, WEB/ASV etc. supported) in SQLite |
 | Exact quote matching | `rapidfuzz` |
-| Paraphrase matching | `BAAI/bge-small-en-v1.5` (CLS pooling, L2-normalised), index of every verse. Apple Silicon: `sentence-transformers` + FAISS. Intel (10.15+): the official ONNX export (`onnx/model.onnx` in the same repo) through `onnxruntime` + `tokenizers`, 1 thread, numpy brute-force index (`data/verses.npy`, built by the installer, ~8 min on the iMac); same vectors (cosine 1.0000 against the torch ones). `SCRIPTURE_SEMANTIC_ENGINE=auto\|torch\|onnx\|off`. Anything missing, or no index: paraphrase is off and the app still starts |
+| Paraphrase matching | `BAAI/bge-small-en-v1.5` (CLS pooling, L2-normalised), index of every verse. Every Mac (not 10.12-10.14): the official ONNX export (`onnx/model.onnx` in the same repo) through `onnxruntime` + `tokenizers`, 1 thread, numpy brute-force index (`data/verses.npy`, built by the installer, ~8 min on the iMac); same vectors as sentence-transformers gave (cosine 1.0000). No PyTorch import (mlx-whisper still installs torch). `SCRIPTURE_SEMANTIC_ENGINE=auto\|onnx\|off` (an old `torch` value means onnx). Anything missing, or no index: paraphrase is off and the app still starts |
 | Reference spotting | Regex + book-name/alias list ("turn to John 3", "first Corinthians thirteen four") |
 | Server | FastAPI with WebSockets |
 | Operator panel and display | Plain HTML + JS in `app/static/` (no build step) |
@@ -100,13 +100,16 @@ Mac with real audio. Step 7 needs real recordings.
 app/
   config.py        settings (env vars prefixed SCRIPTURE_)
   access.py        only the Mac running the app may operate it; other devices get /display
-  audio.py         sounddevice capture -> fixed-length overlapping windows
+  audio.py         sounddevice capture -> fixed-length overlapping windows; `load_audio` (PyAV, no ffmpeg CLI)
+  cleanup.py       `clean_text()` on every Whisper text (LiveStepper, `offline.clean_segments`, so also incremental,
+                   Transcribe/Test a recording, transcribe_file): strips [Music]/(applause)/♪ tags and music-only text,
+                   caps a word/phrase (1-6 words) repeated >3x at 3; an empty segment is dropped
   transcribe.py    engine choice (MLX / faster-whisper), live transcribers, FakeTranscriber
   bible.py         SQLite verse store
   books.py         66 books, aliases, spoken-number parsing
   references.py    explicit reference spotting ("John 3:16", "turn to Romans 8")
   quotes.py        rapidfuzz exact/near-exact quote matching
-  semantic.py      bge-small embeddings (torch or ONNX engine, `choose_engine`) + FAISS / numpy paraphrase search;
+  semantic.py      bge-small embeddings (ONNX, `choose_engine`) + numpy paraphrase search;
                    everything that can go wrong raises ParaphraseUnavailable, so the app starts without it
   detector.py      combines the three signals into ranked candidates with confidence
   propresenter6.py ProPresenter 6 Remote client (unofficial ws://host:port/remote protocol): finds
@@ -158,7 +161,7 @@ app/
   static/          operator.html, display.html, js, css
 scripts/
   build_bible_db.py  download a public-domain Bible CSV into data/bible.sqlite
-  build_index.py     embed every verse, write the index (data/verses.faiss, or verses.npy on Intel)
+  build_index.py     embed every verse (ONNX), write data/verses.npy
   install_mac.sh     one-time setup on any Mac (chip + macOS version -> right engine);
                      "Install Scripture.command" double-clicks it
   make_app.sh        builds Scripture.app (starts the server if needed, then `exec`s app.window so the
@@ -171,7 +174,7 @@ tests/               pytest; no Mac, no model downloads needed
 
 ## Pipeline
 
-audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s)
+audio window (~6 s, 3 s hop; at most `live_max_tokens` per window) -> Whisper text -> rolling transcript (last ~30 s)
 -> detector:
   1. **Reference** (regex): explicit "Book chapter:verse" -> confidence 0.95–0.99.
      Chapter-only ("turn to John 3") -> chapter suggestion, lower confidence.
@@ -217,7 +220,7 @@ audio window (~6 s, 1.5 s hop) -> Whisper text -> rolling transcript (last ~30 s
 ## Conventions
 
 - Verse ids are `book_id*1_000_000 + chapter*1_000 + verse` (e.g. John 3:16 = 43003016).
-- Heavy/optional deps (mlx_whisper, sentence_transformers, faiss, sounddevice) are
+- Heavy/optional deps (mlx_whisper, faster_whisper, onnxruntime, av, faiss, sounddevice) are
   imported lazily inside functions so tests and the server run without them.
 - Keep the front end dependency-free; no bundler.
 - Tests: `pytest -q`. Add a test with every detector change. Do not lower tests to pass.

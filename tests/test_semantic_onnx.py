@@ -1,4 +1,4 @@
-"""Paraphrase matching on Intel Macs: the ONNX embedder, engine choice, the numpy index file
+"""Paraphrase matching on every Mac: the ONNX embedder, engine choice, the numpy index file
 and the 'never fail to start' rule. No model download and no onnxruntime needed: a fake
 session and tokenizer stand in for them."""
 from types import SimpleNamespace
@@ -96,24 +96,28 @@ def test_onnx_embedder_empty_input():
 
 # --- engine choice -------------------------------------------------------------------
 
-@pytest.mark.parametrize("apple_silicon,torch_ok,onnx_ok,expected", [
-    (True, True, True, "torch"),     # M-chip Mac keeps sentence-transformers
-    (True, False, True, "onnx"),
-    (False, True, True, "onnx"),     # Intel Mac: ONNX even if torch happens to be installed
-    (False, False, True, "onnx"),
-    (False, True, False, "torch"),
-    (False, False, False, None),     # nothing installed: paraphrase stays off
-    (True, False, False, None),
+@pytest.mark.parametrize("setting,onnx_ok,expected", [
+    ("auto", True, "onnx"),     # every Mac, M-chip included: no PyTorch
+    ("auto", False, None),      # nothing installed (macOS 10.12-10.14): paraphrase stays off
+    ("onnx", True, "onnx"),
+    ("onnx", False, None),
+    ("torch", True, "onnx"),    # an old setting: same vectors, so ONNX does it
+    ("off", True, None),
 ])
-def test_choose_engine(apple_silicon, torch_ok, onnx_ok, expected):
-    assert choose_engine("auto", apple_silicon, torch_ok, onnx_ok) == expected
+def test_choose_engine(setting, onnx_ok, expected):
+    assert choose_engine(setting, onnx_ok) == expected
 
 
-def test_choose_engine_honours_an_explicit_setting_only_when_installed():
-    assert choose_engine("onnx", True, True, True) == "onnx"
-    assert choose_engine("torch", False, True, True) == "torch"
-    assert choose_engine("onnx", True, True, False) is None
-    assert choose_engine("off", True, True, True) is None
+def test_paraphrase_never_imports_pytorch(bible, tmp_path, monkeypatch, embedder):
+    """M-chip Macs used sentence-transformers + PyTorch; the ONNX engine gives the same vectors."""
+    import sys
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    monkeypatch.setattr(semantic, "_installed", lambda module: True)
+    monkeypatch.setattr(semantic.OnnxEmbedder, "load", classmethod(lambda cls, *a, **k: embedder))
+    save_index(_NumpyIndex(embedder.encode([v.text for v in bible.verses])), tmp_path / "verses.faiss")
+    assert SemanticMatcher.from_settings(bible, _settings(tmp_path, "auto")).match(bible.verses[3].text)
+    assert not hasattr(semantic, "SentenceTransformerEmbedder")
 
 
 # --- numpy index file ----------------------------------------------------------------
@@ -167,7 +171,6 @@ def test_from_settings_onnx_needs_a_prebuilt_index(bible, tmp_path, monkeypatch,
 
 def test_from_settings_onnx_with_prebuilt_index_matches(bible, tmp_path, monkeypatch, embedder):
     monkeypatch.setattr(semantic, "_installed", lambda module: True)
-    monkeypatch.setattr(semantic, "_is_apple_silicon", lambda: False)
     monkeypatch.setattr(semantic.OnnxEmbedder, "load", classmethod(lambda cls, *a, **k: embedder))
     vecs = embedder.encode([v.text for v in bible.verses])
     save_index(_NumpyIndex(vecs), tmp_path / "verses.faiss")
@@ -220,7 +223,7 @@ def test_onnx_embedder_truncates_to_the_model_limit():
     assert sess.feeds[0]["input_ids"].shape == (1, semantic.MAX_TOKENS)
 
 
-# --- installer: the ONNX model is pre-downloaded on Intel (10.15+) only ---------------
+# --- installer: the ONNX model is pre-downloaded wherever onnxruntime runs ------------
 
 def _download_models_module():
     import importlib.util
@@ -232,8 +235,8 @@ def _download_models_module():
     return mod
 
 
-@pytest.mark.parametrize("kind,wanted", [("intel", True), ("intel-old", False), ("mlx", False)])
-def test_download_script_fetches_the_onnx_model_only_on_intel(kind, wanted):
+@pytest.mark.parametrize("kind,wanted", [("intel", True), ("intel-old", False), ("mlx", True)])
+def test_download_script_fetches_the_onnx_model_except_on_old_intel(kind, wanted):
     got = []
     _download_models_module().main([kind], fetch=lambda engine, model: got.append((engine, model)))
     assert (("onnx", "BAAI/bge-small-en-v1.5") in got) is wanted
