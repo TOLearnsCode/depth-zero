@@ -10,6 +10,7 @@ import queue
 import threading
 import time
 import wave
+from pathlib import Path
 from typing import Iterator
 
 import numpy as np
@@ -55,7 +56,7 @@ class AudioWindows:
     """Thread-safe capture; iterate to get windows. Call stop() from another thread."""
 
     def __init__(self, device: str | int | None = None, sample_rate: int = 16_000,
-                 window: float = 6.0, hop: float = 1.5, sink=None, silence_rms: float = 0.0):
+                 window: float = 6.0, hop: float = 3.0, sink=None, silence_rms: float = 0.0):
         self.device = _resolve_device(device)
         self.sr = sample_rate
         self.window_n = int(window * sample_rate)
@@ -128,7 +129,7 @@ class AudioWindows:
                     self.sink(block)
             buf = np.concatenate([buf, *blocks])[-self.window_n:]
             since_last += sum(len(b) for b in blocks)
-            if since_last >= self.hop_n and len(buf) >= self.hop_n * 2:
+            if since_last >= self.hop_n and len(buf) >= min(self.hop_n * 2, self.window_n):
                 if since_last > self.window_n:  # audio between windows never transcribed live
                     self.skipped += (since_last - self.window_n) / self.sr
                 since_last = 0
@@ -145,7 +146,7 @@ class FileAudioSource(AudioWindows):
 
     BLOCK_SECONDS = 0.1  # what the sounddevice stream delivers
 
-    def __init__(self, path, sample_rate: int = 16_000, window: float = 6.0, hop: float = 1.5,
+    def __init__(self, path, sample_rate: int = 16_000, window: float = 6.0, hop: float = 3.0,
                  sink=None, speed: float = 1.0, loader=None, silence_rms: float = 0.0):
         super().__init__(None, sample_rate, window, hop, sink, silence_rms)
         self.path = str(path)
@@ -192,7 +193,7 @@ class FileAudioSource(AudioWindows):
 
 
 def file_windows(path: str, sample_rate: int = 16_000, window: float = 6.0,
-                 hop: float = 1.5) -> Iterator[tuple[float, np.ndarray]]:
+                 hop: float = 3.0) -> Iterator[tuple[float, np.ndarray]]:
     """Same windowing over a recording. Yields (end_time_seconds, window)."""
     audio = load_audio(path, sample_rate)
     w, h = int(window * sample_rate), int(hop * sample_rate)
@@ -201,36 +202,63 @@ def file_windows(path: str, sample_rate: int = 16_000, window: float = 6.0,
         yield end / sample_rate, audio[max(0, end - w):end]
 
 
+class AudioUnreadable(ValueError):
+    """The file is not audio we can decode (damaged, empty, not a sound file). Not a speech-model
+    problem: no backup model would do better."""
+
+
 def load_audio(path: str, sample_rate: int = 16_000) -> np.ndarray:
-    """Any audio/video file as mono float32 (faster-whisper's decoder needs no ffmpeg;
-    mlx_whisper's needs ffmpeg installed)."""
+    """Any audio/video file as mono float32 at `sample_rate`. Our own recordings (16-bit WAV at
+    that rate) are read directly; everything else is decoded and resampled with PyAV, which
+    bundles its own FFmpeg libraries (no `ffmpeg` command needed, so it works from the Dock)."""
     if str(path).lower().endswith(".wav"):
         wav = _read_wav(path, sample_rate)
         if wav is not None:
             return wav
     try:
-        from faster_whisper.audio import decode_audio
-        return decode_audio(path, sampling_rate=sample_rate)
+        return _decode(path, sample_rate)
     except ImportError:
-        from mlx_whisper.audio import load_audio as mlx_load
-        return np.asarray(mlx_load(path, sr=sample_rate))
+        raise
+    except Exception as e:  # noqa: BLE001  av.error.*, missing file...
+        raise AudioUnreadable(f"Couldn't read {Path(path).name} as audio ({e})") from e
+
+
+def _decode(path, sample_rate: int) -> np.ndarray:
+    """PyAV: decode frame by frame and resample each to mono float32 as it comes, so a long
+    96 kHz file is never held in memory at its full rate (same approach as faster-whisper)."""
+    import av  # lazy
+
+    resampler = None
+    chunks: list[np.ndarray] = []
+
+    def keep(frames) -> None:
+        for out in frames:  # (channels, n): averaged like the mic, not FFmpeg's -3 dB sum
+            chunks.append(out.to_ndarray().mean(axis=0, dtype=np.float32))
+    with av.open(str(path), metadata_errors="ignore") as container:
+        if not container.streams.audio:
+            raise ValueError("no sound in it")
+        for frame in container.decode(audio=0):
+            if resampler is None:
+                resampler = av.AudioResampler(format="fltp", layout=frame.layout.name,
+                                              rate=sample_rate)
+            keep(resampler.resample(frame))
+        if resampler is not None:
+            keep(resampler.resample(None))  # flush what the resampler still holds
+    return np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
 
 
 def _read_wav(path: str, sample_rate: int) -> np.ndarray | None:
-    """16-bit PCM WAV (our own recordings, most desk exports) with no decoder at all.
-    None for any other WAV flavour: the caller falls back to the full decoder."""
+    """16-bit PCM WAV already at `sample_rate` (our own recordings) with no decoder at all.
+    None for anything else (24-bit, 48/96 kHz...): the caller decodes and resamples it properly."""
     try:
         with wave.open(str(path), "rb") as w:
-            if w.getsampwidth() != 2:
+            if w.getsampwidth() != 2 or w.getframerate() != sample_rate:
                 return None
-            rate, channels = w.getframerate(), w.getnchannels()
+            channels = w.getnchannels()
             pcm = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
     except (wave.Error, EOFError, OSError):
         return None
     audio = pcm.astype(np.float32) / 32768.0
     if channels > 1:
         audio = audio[: len(audio) // channels * channels].reshape(-1, channels).mean(axis=1)
-    if rate != sample_rate and len(audio):
-        n = int(round(len(audio) * sample_rate / rate))
-        audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
-    return audio.astype(np.float32)
+    return audio.astype(np.float32, copy=False)

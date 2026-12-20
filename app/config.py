@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     audio_device: str | None = None  # name or index; None = system default
     sample_rate: int = 16_000
     window_seconds: float = 6.0
-    hop_seconds: float = 1.5
+    hop_seconds: float = 3.0  # a new 6 s window every 3 s: windows overlap by half
     silence_rms: float = 0.004  # windows quieter than this are skipped
     silence_warn_seconds: float = 20.0  # no sound this long while listening -> "No sound" warning
     sound_test_seconds: float = 5.0  # Menu > Sound input > Test sound listens this long
@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     final_fallback_models: list[str] = ["distil-large-v3", "small.en"]
     # CPU threads for faster-whisper; 0 = half the cores, leaving the rest for OBS etc.
     cpu_threads: int = 0
+    # Most tokens Whisper may write for one LIVE window (whole-file passes are not capped).
+    # A 6 s window of fast preaching (~3.5 words/s, ~1.3 tokens a word, plus timestamps) is
+    # ~35 tokens; on music Whisper once wrote "Music" 218 times, each token slowing it down.
+    live_max_tokens: int = 64
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
     # Primes Whisper's vocabulary/style (Bible names, punctuation). Keep it short, and
     # never put verse references in it: Whisper sometimes echoes the prompt during
@@ -86,8 +90,8 @@ class Settings(BaseSettings):
     # --- detection ---
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     semantic_enabled: bool = True
-    # paraphrase engine: "auto" (PyTorch on M-chip Macs, ONNX everywhere else), "torch",
-    # "onnx" or "off". ONNX threads are capped: Whisper is using the same CPU.
+    # paraphrase engine: "auto" or "onnx" (the ONNX bge-small, every Mac) or "off". ONNX
+    # threads are capped: Whisper is using the same CPU.
     semantic_engine: str = "auto"
     semantic_threads: int = 1
     semantic_top_k: int = 5

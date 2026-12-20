@@ -29,8 +29,9 @@ def transcribe_full(path: str | Path, model: str, language: str = "en",
         return _transcribe_full_faster(path, model, language, prompt, threads, progress)
     import mlx_whisper  # lazy
 
-    # decode here (PyAV, no ffmpeg needed) unless it is a plain WAV, which mlx reads itself
-    audio = str(path) if str(path).lower().endswith(".wav") else _decode(path)
+    # always samples, never a path: mlx_whisper reads a path by running the `ffmpeg` command,
+    # which Scripture.app (started from the Dock, no Homebrew on its PATH) can't find
+    audio = _decode(path)
     with _mlx_progress(progress):
         result = mlx_whisper.transcribe(
             audio, path_or_hf_repo=model, language=language,
