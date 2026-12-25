@@ -81,15 +81,17 @@ def test_document_has_only_the_word_and_testimonies(tmp_path):
     assert "Testimony 1: Grace Okafor" in text and "Testimony 2: Bro Tunde" in text
     assert "God healed my mother" in text and "I got the job" in text
     # (was "Scriptures: Romans 8:28" in a meta line; now an end-of-part list, see below)
-    assert "THE WORD" in text and "\nScriptures\n" in text and "Scriptures: " not in text
-    assert "[Romans 8:28]" in text
+    # an index near the top, then the full list at the end
+    assert "THE WORD" in text and "SCRIPTURES IN THIS SERVICE\n" in text and "\nSCRIPTURES\n" in text
+    assert "05:00  Romans 8:28\n------" in text  # the stretch is headed by what was announced
     assert "picnic" not in text and "Worship song" not in text
     assert text.index("TESTIMONIES") < text.index("THE WORD")
 
     from docx import Document
     doc = Document(str(to_docx(parts, tmp_path / "s.docx", "Service")))
     heads = [p.text for p in doc.paragraphs if p.style.name.startswith("Heading")]
-    assert heads == ["Testimonies", "Testimony 1: Grace Okafor", "Testimony 2: Bro Tunde", "The Word"]
+    assert heads == ["Scriptures in this service", "Testimonies", "Testimony 1: Grace Okafor",
+                     "Testimony 2: Bro Tunde", "The Word", "05:00  Romans 8:28", "Scriptures"]
     body = "\n".join(p.text for p in doc.paragraphs)
     assert "God healed my mother" in body and "picnic" not in body
 
@@ -170,47 +172,153 @@ def test_paraphrase_guesses_never_appear_in_the_document():
     assert [s.reference for s in p.scriptures] == ["Romans 8:28"]
 
 
-def test_document_body_has_no_timestamps():
-    text = to_document_text([_word([_m(5, "Romans 8:28", ROM)])])
-    assert not re.search(r"\[\d+:\d\d\]", text)
-    assert "00:00–01:00" in text  # the part's time span stays, once, under the heading
+def _sermon(text):
+    """The text between THE WORD / the index and the end list."""
+    return text[text.index("OTHER") if "OTHER" in text else text.index("\n00:00\n"):
+                text.index("\nSCRIPTURES\n")]
 
 
-def test_a_reference_appears_once_inline_and_once_in_the_list():
-    p = _word([_m(5, "Romans 8:28", ROM), _m(50, "Romans 8:28", ROM)])
+def test_document_times_are_on_headings_not_inside_paragraphs():
+    p = _word([_m(5, "Romans 8:28", ROM)])
     text = to_document_text([p])
-    assert text.count("[Romans 8:28]") == 1  # inline, at the first mention
-    assert text.index("[Romans 8:28]") < text.index("work together for good")
-    assert text.count("Romans 8:28 —") == 1  # and once in the end list
+    assert not re.search(r"\[\d+:\d\d\]", text)
+    assert "00:00–01:00" in text  # the part's time span, in the details block
+    assert not any(re.search(r"\d\d:\d\d", para) for para in p.paragraphs)
+
+
+def test_a_verse_is_shown_once_where_preached_then_named_inline():
+    segs = [Segment(0, 20, "Turn with me to Romans 8:28."),
+            Segment(100, 120, "All things work together for good."),
+            Segment(200, 220, "Again, Romans 8:28 says so.")]
+    p = build_parts(segs, [Section(1, "word", 0)],
+                    [_m(5, "Romans 8:28", ROM), _m(205, "Romans 8:28", ROM)])[0]
+    text = to_document_text([p])
+    kinds = [b.kind for b in p.blocks]
+    assert kinds.count("verse") == 1 and kinds.index("verse") == kinds.index("para") + 1
+    assert text.count("[Romans 8:28]") == 1 and "Again, Romans 8:28 says so. [Romans 8:28]" in text
     assert [s.reference for s in p.scriptures] == ["Romans 8:28"]
 
 
-def test_end_of_part_list_has_verse_text_in_first_mention_order():
-    p = _word([_m(30, "John 3:16-17", "For God so loved the world. For God sent not his Son",
-                  book=43, chapter=3), _m(5, "Romans 8:28", ROM)])
+def test_end_lists_are_in_order_of_time_with_how_found_and_text():
+    john = "For God so loved the world. For God sent not his Son"
+    p = _word([_m(30, "John 3:16-17", john, book=43, chapter=3, sources=["reference"]),
+               _m(5, "Romans 8:28", ROM, sources=["quote"], confidence=0.9)])
     text = to_document_text([p])
-    tail = text[text.index("Scriptures\n----------"):]
-    assert tail.splitlines()[2:4] == [f"Romans 8:28 — {ROM}",
-                                       "John 3:16-17 — For God so loved the world. For God sent not his Son"]
+    tail = " ".join(text[text.index("\nSCRIPTURES\n"):].split())
+    assert tail.index(f"00:05 Romans 8:28 (quoted) {ROM}") < tail.index(
+        f"00:30 John 3:16-17 (said aloud) {john}")
 
 
 def test_chapter_only_is_reference_only_and_dropped_when_a_verse_is_known():
     only = _word([_m(5, "Romans 8", "chapter text", chapter_only=True)])
     assert [(s.reference, s.text) for s in only.scriptures] == [("Romans 8", "")]
+    assert "[Romans 8]" in to_document_text([only])
     both = _word([_m(5, "Romans 8", "chapter text", chapter_only=True), _m(9, "Romans 8:28", ROM)])
     assert [s.reference for s in both.scriptures] == ["Romans 8:28"]
 
 
-def test_docx_inline_reference_is_bold_and_end_list_has_text(tmp_path):
+def test_weak_quotes_are_listed_to_check_and_never_placed_in_the_sermon():
+    p = _word([_m(5, "Psalm 23:1", "The LORD is my shepherd", book=19, chapter=23,
+                  sources=["quote"], confidence=0.62)])
+    text = to_document_text([p])
+    assert p.scriptures == [] and [s.reference for s in p.possible] == ["Psalm 23:1"]
+    assert "shepherd" not in text[:text.index("POSSIBLE MATCHES, PLEASE CHECK")]
+    sure = _word([_m(5, "Psalm 23:1", "The LORD is my shepherd", book=19, chapter=23,
+                     sources=["quote"], confidence=0.62, live=True)])
+    assert [s.reference for s in sure.scriptures] == ["Psalm 23:1"]  # sent to the screen
+
+
+def test_overlapping_ranges_become_one_entry():
+    p = _word([_m(5, "Romans 8:28-30", "three verses", sources=["reference"]),
+               _m(9, "Romans 8:29", "one verse", sources=["quote"], confidence=1.0)])
+    assert [(s.reference, s.how) for s in p.scriptures] == [("Romans 8:28-30", "said aloud, quoted")]
+
+
+def test_lookalike_verses_for_one_phrase_keep_the_best_and_name_the_rest():
+    words = "Blessed be the Lord God of Israel who spake"
+    p = _word([_m(5, "1 Kings 8:15", words, book=11, chapter=8, sources=["quote"], confidence=1.0),
+               _m(6, "Luke 1:68", "Blessed be the Lord God of Israel for he hath visited",
+                  book=42, chapter=1, sources=["quote"], confidence=0.86),
+               _m(6, "2 Chronicles 6:4", words, book=14, chapter=6, sources=["quote"],
+                  confidence=1.0)])
+    [kept] = p.scriptures
+    assert kept.reference == "1 Kings 8:15"
+    assert sorted(kept.similar) == ["2 Chronicles 6:4", "Luke 1:68"]
+    assert "also similar to" in to_document_text([p])
+
+
+def test_a_verse_that_also_came_up_on_its_own_is_not_a_lookalike():
+    p = _word([_m(5, "Isaiah 51:3", "therein, thanksgiving, and the voice of melody", book=23,
+                  chapter=51, sources=["reference"]),
+               _m(6, "Jeremiah 30:19", "shall proceed thanksgiving and the voice of them",
+                  book=24, chapter=30, sources=["quote"], confidence=1.0),
+               _m(50, "Jeremiah 30:19", "shall proceed thanksgiving and the voice of them",
+                  book=24, chapter=30, sources=["quote"], confidence=1.0)])
+    assert len(p.scriptures) == 2
+
+
+def test_verses_read_one_after_another_are_not_lookalikes():
+    p = _word([_m(5, "Psalm 103:1", "Bless the Lord, O my soul: and all that is within me",
+                  book=19, chapter=103, sources=["quote"], confidence=0.95),
+               _m(8, "Psalm 103:2", "Bless the Lord, O my soul, and forget not all",
+                  book=19, chapter=103, sources=["quote"], confidence=1.0)])
+    assert len(p.scriptures) == 2
+
+
+def test_a_long_passage_is_shortened_where_preached_and_whole_at_the_end():
+    long = " ".join(f"word{i}" for i in range(150))
+    p = _word([_m(5, "Romans 8:1-9", long, sources=["reference"])])
+    [verse] = [b for b in p.blocks if b.kind == "verse"]
+    assert "word149" not in verse.text and "full text" in verse.text
+    assert "word149" in to_document_text([p])
+
+
+def test_long_sermons_get_a_heading_for_announced_scriptures_and_long_gaps():
+    segs = [Segment(t, t + 8, "we walked along the river until the sun went down.")
+            for t in range(0, 1500, 10)]
+    marks = [_m(400, "Romans 8:28", ROM, sources=["reference"]),
+             _m(460, "Psalm 23:1", "The LORD is my shepherd", book=19, chapter=23,
+                sources=["reference"])]  # too soon after: no heading of its own
+    heads = [b.text for b in build_parts(segs, [Section(1, "word", 0)], marks)[0].blocks
+             if b.kind == "heading"]
+    assert heads[0] == "00:00" and any(h.endswith("Romans 8:28") for h in heads)
+    assert not any("Psalm" in h for h in heads) and len(heads) >= 3
+
+
+def test_old_saved_markers_still_load(tmp_path):
+    from app.offline import load_markers
+    path = tmp_path / "m.json"
+    path.write_text('[[5.0, "Romans 8:28"], {"t": 9.0, "reference": "John 3:16", "text": "x",'
+                    ' "confident": true, "chapter_only": false, "book": 43, "chapter": 3}]')
+    old, newer = load_markers(path)
+    assert old.sources == [] and newer.confidence == 1.0
+    assert [s.reference for s in _word([old, newer]).scriptures] == ["Romans 8:28", "John 3:16"]
+
+
+def test_docx_has_styles_header_page_numbers_and_the_verse_where_preached(tmp_path):
     from docx import Document
-    p = _word([_m(5, "Romans 8:28", ROM)])
-    doc = Document(str(to_docx([p], tmp_path / "d.docx", "Service")))
-    bold = [r.text for par in doc.paragraphs for r in par.runs if r.bold]
-    assert bold.count("[Romans 8:28]") == 1 and "Scriptures" in bold and "Romans 8:28" in bold
-    texts = [par.text for par in doc.paragraphs]
-    assert f"Romans 8:28 — {ROM}" in texts
-    assert not any("[00:" in t for t in texts)
+    p = _word([_m(5, "Romans 8:28", ROM, sources=["reference"])])
+    doc = Document(str(to_docx([p], tmp_path / "d.docx", "Service — Sunday 06 December 2026")))
+    verse = [par for par in doc.paragraphs if par.style.name == "Scripture"]
+    assert verse[0].text == f"Romans 8:28\n{ROM}"
+    assert [c.text for c in doc.tables[1].rows[0].cells] == ["00:05", "Romans 8:28", "said aloud"]
+    section = doc.sections[0]
+    assert "Sunday 06 December 2026" in section.header.paragraphs[0].text
+    footer = section.footer.paragraphs[0]._p.xml
+    assert "PAGE" in footer and "NUMPAGES" in footer
+    assert doc.styles["Normal"].font.name == "Georgia"
     from app.document import part_docx, part_text
     one = Document(str(part_docx(p, tmp_path / "w.docx", "The Word", "Sunday")))
-    assert f"Romans 8:28 — {ROM}" in [par.text for par in one.paragraphs]
-    assert "Scriptures: " not in part_text(p, "The Word") and f"Romans 8:28 — {ROM}" in part_text(p, "The Word")
+    assert f"Romans 8:28\n{ROM}" in [par.text for par in one.paragraphs]
+    plain = " ".join(part_text(p, "The Word").split())
+    assert "Romans 8:28" in plain and ROM in plain
+
+
+def test_no_long_stretch_without_a_time_before_the_first_scripture():
+    segs = [Segment(t, t + 10.0, "We thank God for all he has done for us here today.")
+            for t in range(0, 600, 10)]
+    mark = _m(420, "Romans 4:16", "Therefore it is of faith", chapter=4,
+              sources=["reference"], confidence=0.99)
+    p = build_parts(segs, [Section(1, "word", 0)], [mark])[0]
+    starts = [b.time for b in p.blocks if b.kind == "heading"]
+    assert 420 in starts and all(b - a < 330 for a, b in zip(starts, starts[1:]))

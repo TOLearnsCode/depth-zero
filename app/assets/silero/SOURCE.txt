@@ -1,0 +1,6 @@
+Silero VAD (voice activity detection) model, used by app/speech.py.
+
+Source:  https://github.com/snakers4/silero-vad  release tag v6.3
+File:    src/silero_vad/data/silero_vad.onnx  (unmodified)
+sha256:  f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31
+Licence: MIT, see LICENSE in this folder.

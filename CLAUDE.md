@@ -104,6 +104,12 @@ app/
   cleanup.py       `clean_text()` on every Whisper text (LiveStepper, `offline.clean_segments`, so also incremental,
                    Transcribe/Test a recording, transcribe_file): strips [Music]/(applause)/♪ tags and music-only text,
                    caps a word/phrase (1-6 words) repeated >3x at 3; an empty segment is dropped
+  speech.py        Apple Silicon after-Stop pass: Silero VAD (onnxruntime; model + MIT licence + sha256 in
+                   assets/silero/) cuts non-speech of 2 s or more before Whisper, then puts segment times
+                   back on the recording's clock. Cautious (threshold 0.35, 0.8 s padding); missing model,
+                   error or <10% speech -> whole file; digital silence -> empty. `SCRIPTURE_SPEECH_FILTER=false`
+                   turns it off. Singing counts as speech: it is not a music filter. Live path untouched. The same pass also
+                   runs with `condition_on_previous_text` off (`whisper_condition_on_previous`)
   transcribe.py    engine choice (MLX / faster-whisper), live transcribers, FakeTranscriber
   bible.py         SQLite verse store
   books.py         66 books, aliases, spoken-number parsing
@@ -129,13 +135,19 @@ app/
                    live transcript (data/logs/<start>.json, <start>.transcript.jsonl)
   sections.py      parts of the service (word / testimony / announcements / other), spoken
                    cues ("it's testimony time"), testifier-name guessing
-  document.py      service document: only the Word + testimonies (named), txt and docx; no [MM:SS]; confident scriptures
-                   only (said aloud / quoted / sent live), inline once, then a "Scriptures" list with the KJV text per part
+  document.py      service document: only the Word + testimonies (named), txt and docx with the same content:
+                   details block, scripture index, stretches headed by time + announced scripture (never an
+                   invented topic), each certain verse shown after the paragraph where it was preached (first
+                   time; later `[Ref]` inline), full list at the end, then "Possible matches, please check"
+                   (quote-only below `document_quote_min_confidence`; never put in the sermon). Overlapping
+                   ranges and lookalike verses ("also similar to") are folded; paraphrase guesses left out.
+                   Word: Heading 1/2, header, "Page X of Y", Georgia/Arial. Layout only: words are never changed
   package.py       one dated folder per service ("Transcriptions - Sunday 13 December
                    2026/": document, Testimonies/, The Word/, Full transcript/, Scriptures/ = "Read or quoted" then
                    "Possible paraphrases", one entry per reference, + .csv with how_found/group);
                    /api/download.zip and ~/Documents/Service Transcriptions/
-  transcript.py    transcript -> paragraphs with [MM:SS] + [scripture] tags, SRT, VTT
+  transcript.py    transcript -> sentences -> paragraphs of ~60-130 words (pauses, sentence ends), wrapped text
+                   with [MM:SS] + [scripture] tags (certain ones only), `Marker`/`is_sure`, SRT, VTT
   incremental.py   Intel: low-priority worker process transcribes the growing WAV in ~5 min chunks
                    (cut at quiet points, same model/beam 5) into <start>.partial.json(l); paused
                    (SIGSTOP) while live lags; Stop then only does the tail (falls back to whole file)
@@ -166,6 +178,9 @@ scripts/
                      "Install Scripture.command" double-clicks it
   make_app.sh        builds Scripture.app (starts the server if needed, then `exec`s app.window so the
                      process is "Scripture"; NSMicrophoneUsageDescription so the mic works)
+  compare_filters.py Apple Silicon: one recording (--start/--length) through the after-Stop pass with each
+                     filter variant; report of run time, words, words outside speech, repeats, scriptures,
+                     differing passages, and WER only with --reference. Write it outside the repo
   transcribe_file.py post-service transcript of a recording (txt/srt/vtt/scriptures);
                      --live-sim reproduces the live windows for evaluate.py
   evaluate.py        score detector against labelled transcripts, sweep thresholds
