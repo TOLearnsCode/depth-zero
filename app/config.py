@@ -79,6 +79,15 @@ class Settings(BaseSettings):
     # ~35 tokens; on music Whisper once wrote "Music" 218 times, each token slowing it down.
     live_max_tokens: int = 64
     fake_transcriber: bool = False  # use FakeTranscriber (no Mac needed)
+    # Apple Silicon, whole-recording pass: skip long stretches without speech (app/speech.py),
+    # so Whisper does not invent words over music and silence. (faster-whisper has its own.)
+    speech_filter: bool = True
+    # Other Whisper filters for the same pass; compare them with scripts/compare_filters.py.
+    # Off: each stretch is decoded on its own, so one bad guess (a loop, lost punctuation
+    # during singing) is not carried into the next. Measured Dec 2026, see compare_filters.py.
+    whisper_condition_on_previous: bool = False
+    whisper_hallucination_silence: float = 0.0  # seconds; 0 = off (needs word times: slower)
+    whisper_drop_bad_segments: bool = False  # low avg_logprob or very repetitive
     # Primes Whisper's vocabulary/style (Bible names, punctuation). Keep it short, and
     # never put verse references in it: Whisper sometimes echoes the prompt during
     # silence, which would be detected as a scripture.
@@ -105,6 +114,13 @@ class Settings(BaseSettings):
     quote_min_words: int = 5
     auto_suggest_threshold: float = 0.60  # highlight in operator panel
     auto_live_threshold: float | None = None  # if set, send live automatically
+    # In the documents, a verse found ONLY by likeness of words (never said as a reference,
+    # sent live or backed by paraphrase matching) needs this confidence to be printed as
+    # certain; below it, it is listed under "Possible matches, please check". Chosen on three
+    # real sermons (Dec 2026): every unrelated match that stood on its own scored under
+    # 0.72 ("make a joyful noise" reached 0.71). Some real short quotes do too, and land in
+    # that list to be checked.
+    document_quote_min_confidence: float = 0.72
     suggestion_cooldown_seconds: float = 20.0  # don't re-suggest same verse
 
     # --- ProPresenter ---

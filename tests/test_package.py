@@ -155,7 +155,8 @@ def test_part_files_and_scriptures_folder_are_tidy(tmp_path):
                   scriptures_csv=log.to_csv())
     out = save_folder(src, tmp_path, "svc1")
     word = "\n".join(p.text for p in Document(str(out / f"The Word/The Word - {DATE}.docx")).paragraphs)
-    assert "Psalm" not in word and "[Romans 8:28]" in word and "Romans 8:28 — And we know" in word
+    assert "Psalm" not in word and "05:10  Romans 8:28" in word  # heading of the stretch
+    assert "Romans 8:28\nAnd we know" in word  # the verse, where it was preached
     assert "Psalm" not in (out / f"Service document - {DATE}.txt").read_text()
     txt = (out / f"Scriptures/Scriptures - {DATE}.txt").read_text()
     assert "Read or quoted" in txt and "Possible paraphrases" in txt and "Psalm 23:1" in txt

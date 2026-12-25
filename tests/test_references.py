@@ -35,6 +35,16 @@ def test_explicit(text, expected):
     assert labels(text) == expected
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("Read First Samuel chapter 2 verse 9, then First King chapter 8 verse 15",
+     ["1 Samuel 2:9", "1 Kings 8:15"]),
+    ("second Chronicle chapter 20 verse 21", ["2 Chronicles 20:21"]),
+    ("first Corinthian 13 verse 4", ["1 Corinthians 13:4"]),
+])
+def test_numbered_book_heard_without_its_s(text, expected):
+    assert [r.label for r in ReferenceSpotter().find(text)] == expected
+
+
 def test_verse_follow_up_uses_last_chapter():
     s = ReferenceSpotter()
     assert labels("turn to John 3", s) == ["John 3"]

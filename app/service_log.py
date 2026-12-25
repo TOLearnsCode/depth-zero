@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .config import settings
 from .sections import Sections
 from .transcript import Marker, Segment, fmt_elapsed, to_srt, to_text, to_vtt
 
@@ -130,10 +131,20 @@ class ServiceLog:
 
     def markers(self) -> list[Marker]:
         """Every mention, flagged `confident` per verse (a verse that was confidently
-        found anywhere counts everywhere), with its verse text for the document."""
-        sure = {e.key for e in self.entries if is_confident(e)}
-        return [Marker(t, e.reference, e.text, e.key in sure, e.chapter_only, e.book, e.chapter)
-                for e in self.entries for t in e.mentions]
+        found anywhere counts everywhere), with its verse text and how it was found."""
+        by_key: dict[str, list[LogEntry]] = {}
+        for e in self.entries:
+            by_key.setdefault(e.key, []).append(e)
+        out = []
+        for e in self.entries:
+            same = by_key[e.key]
+            sources = sorted({s for x in same for s in x.sources})
+            sure = any(is_confident(x) for x in same)
+            best = max(x.confidence for x in same)
+            live = any(x.live_at for x in same)
+            out += [Marker(t, e.reference, e.text, sure, e.chapter_only, e.book, e.chapter,
+                           sources, best, live) for t in e.mentions]
+        return out
 
     def title(self) -> str | None:
         if self.started_at is None:
@@ -152,7 +163,8 @@ class ServiceLog:
         return None if self.started_at is None else "Service — " + self.date_label()
 
     def transcript_text(self, timestamps: bool = True) -> str:
-        return to_text(self.segments, self.markers(), timestamps=timestamps, title=self.title())
+        return to_text(self.segments, self.markers(), timestamps=timestamps, title=self.title(),
+                       quote_min=settings.document_quote_min_confidence)
 
     def transcript_srt(self) -> str:
         return to_srt(self.segments)

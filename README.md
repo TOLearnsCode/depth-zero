@@ -184,6 +184,10 @@ Either way, these files are written (from the app, as `<start>.final.*` in `data
 | `.scriptures.csv` | Every scripture with its times and confidence |
 
 On an M4, an hour-long sermon takes a few minutes.
+On an M-chip Mac long stretches without speech are skipped first, so Whisper does not
+invent words over them (`SCRIPTURE_SPEECH_FILTER=false` turns this off). Singing counts
+as speech, so worship songs are still transcribed. To compare filter settings on a
+recording: `python scripts/compare_filters.py recording.wav --out some-folder`.
 
 ### Testimonies and the Word (the service document)
 
@@ -202,8 +206,11 @@ service clock and shown in the strip below it.
   testimony. A new name heard a minute or more into a testimony starts the next one
   automatically.
 - **Document:** **Word doc** (`/api/document.docx`) and **Text** (`/api/document.txt`)
-  hold only the testimonies (numbered, each under its testifier's name) and the Word
-  (with the scriptures it mentions). Both are tidied into paragraphs. Once the final
+  hold only the testimonies (numbered, each under its testifier's name) and the Word.
+  Both have the date and length, a list of the scriptures with their times, the sermon in
+  timed stretches with each verse shown where it was preached, and the full verses at the
+  end. Verses that only resemble what was said are listed apart under "Possible matches,
+  please check". The preacher's words are never changed. Once the final
   transcript is ready they are rebuilt from it and saved as
   `data/logs/<start>.final.document.docx` and `.txt`. The raw transcript of everything is
   still under **Final transcript → Plain / Text**.

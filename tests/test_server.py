@@ -70,7 +70,7 @@ def test_live_transcript_exports(client):
     client.post("/api/inject", json={"text": "Good morning. Turn to Romans 8:28 with me."})
     txt = client.get("/api/transcript.txt").text
     assert txt.startswith("Service transcript")
-    assert "[00:00] Good morning. Turn to Romans 8:28 with me. [Romans 8:28]" in txt
+    assert "[00:00] Good morning. Turn to Romans 8:28 with me. [Romans 8:28]" in " ".join(txt.split())
     assert "Good morning" in client.get("/api/transcript.srt").text
     assert client.get("/api/transcript.vtt").text.startswith("WEBVTT")
     jsonl = next(server.hub.log.directory.glob("*.transcript.jsonl")).read_text()

@@ -97,6 +97,8 @@ def _expand(name: str, extra: tuple[str, ...]) -> tuple[str, ...]:
         num, base = m.groups()
         for o in _ORDINALS[num]:
             forms.add(f"{o} {base.lower()}")
+            if base.endswith("s"):  # heard as "First King chapter 8"
+                forms.add(f"{o} {base.lower()[:-1]}")
     return tuple(sorted(forms))
 
 

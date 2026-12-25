@@ -29,19 +29,41 @@ def transcribe_full(path: str | Path, model: str, language: str = "en",
         return _transcribe_full_faster(path, model, language, prompt, threads, progress)
     import mlx_whisper  # lazy
 
+    from . import speech
+    from .config import settings
+
     # always samples, never a path: mlx_whisper reads a path by running the `ffmpeg` command,
     # which Scripture.app (started from the Dock, no Homebrew on its PATH) can't find
     audio = _decode(path)
+    # long non-speech is cut out first (Whisper invents words over music); times are restored
+    heard = speech.filter_audio(audio) if settings.speech_filter else speech.Filtered(audio)
+    if heard.keep == []:
+        return []  # nothing but silence
+    extra = {}
+    if settings.whisper_hallucination_silence > 0:
+        extra = {"word_timestamps": True,
+                 "hallucination_silence_threshold": settings.whisper_hallucination_silence}
     with _mlx_progress(progress):
         result = mlx_whisper.transcribe(
-            audio, path_or_hf_repo=model, language=language,
-            initial_prompt=prompt or None, condition_on_previous_text=True, verbose=None,
+            heard.audio, path_or_hf_repo=model, language=language,
+            initial_prompt=prompt or None,
+            condition_on_previous_text=settings.whisper_condition_on_previous,
+            verbose=None, **extra,
         )
-    return clean_segments(
+    segments = [
         Segment(float(s["start"]), float(s["end"]), s["text"].strip())
         for s in result.get("segments", [])
         if s.get("no_speech_prob", 0) < 0.8
-    )
+        and not (settings.whisper_drop_bad_segments and _bad(s))
+    ]
+    if heard.keep:
+        segments = speech.restore(segments, heard.keep)
+    return clean_segments(segments)
+
+
+def _bad(segment: dict) -> bool:
+    """Whisper's own two signs of a poor decode: low confidence, or very repetitive text."""
+    return segment.get("avg_logprob", 0) < -1.0 or segment.get("compression_ratio", 0) > 2.4
 
 
 def _decode(path):
@@ -264,8 +286,10 @@ def find_scriptures(segments: list[Segment], detector: Detector) -> ServiceLog:
 
 def write_outputs(log: ServiceLog, base: Path, title: str | None = None) -> list[Path]:
     """Write <base>.txt/.srt/.vtt/.scriptures.txt/.scriptures.csv/.transcript.jsonl."""
+    from .config import settings
     files = {
-        ".txt": to_text(log.segments, log.markers(), title=title),
+        ".txt": to_text(log.segments, log.markers(), title=title,
+                        quote_min=settings.document_quote_min_confidence),
         ".plain.txt": to_text(log.segments, timestamps=False, title=title),
         ".srt": to_srt(log.segments),
         ".vtt": to_vtt(log.segments),
